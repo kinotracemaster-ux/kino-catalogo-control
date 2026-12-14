@@ -17,7 +17,8 @@ Las fotos maestras viven en Google Drive (cuenta de **ventas**).
 | Panel: inicio, buscar SKU, Retirar / Liberar, órdenes, álbumes, subir Excel | Listo |
 | Modo asistido (el equipo hace el cambio a mano y lo confirma) | Listo |
 | Conector de Google Drive (lectura de fotos y Excel) | Listo, falta la cuenta de servicio |
-| Robot de Google Fotos (Playwright) | Solo simulación; las acciones reales se completan en el piloto |
+| Robot de Google Fotos (Playwright): quita/añade por nombre de archivo exacto | Listo; arranca en simulación |
+| Entrada `/api/agotados/` para la app de inventario | Listo |
 
 ## Arrancar en local
 
@@ -85,3 +86,27 @@ Agrega una base PostgreSQL y las variables de `.env.example`. El robot de Google
 ## Especificación
 
 Ver `docs/ESPECIFICACION.md`.
+
+## Robot de Google Fotos (agotado → quitar del álbum)
+
+El robot identifica cada foto por su **nombre de archivo exacto** (panel «Información» de Google Fotos)
+y comprueba en ese panel en qué álbumes está antes y después de actuar. Solo usa
+«Eliminar del álbum» (la foto queda en la biblioteca) y «Añadir a un álbum». Nunca la papelera.
+
+1. Registra los álbumes en Administración (nombre exacto, enlace compartido, *autorizado*).
+2. Exporta la pestaña «Mapa general» del Sheet como CSV y cárgala:
+   `python manage.py import_album_map mapa.csv`
+3. En la computadora del robot: `pip install playwright==1.49.1 && playwright install chromium`,
+   luego `python manage.py photos_login` (inicia sesión con ventas una vez).
+4. Prueba en el álbum de prueba:
+   `python manage.py photos_robot --file C9102L-1.png --album "PRUEBA ROBOT KINO" --album-url <enlace> --action remove`
+   (simulación) y luego lo mismo con `--real`; `--action add --real` para restaurar.
+5. Automático: `KINO_PHOTOS_EXECUTOR=playwright`, `KINO_PHOTOS_DRY_RUN=0` y `python manage.py run_worker`.
+
+La app de inventario manda los cambios así:
+
+```bash
+curl -X POST https://<servidor>/api/agotados/ -H "Authorization: Bearer $KINO_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"agotados":["C9102L"],"disponibles":["C9099L"]}'
+```
+«Disponible» solo libera bloqueos puestos por la app; los bloqueos manuales del panel se respetan.

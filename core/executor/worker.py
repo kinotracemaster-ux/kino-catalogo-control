@@ -74,9 +74,12 @@ def run_once():
     if executor.name == "assisted":
         return 0  # en modo asistido las órdenes esperan a una persona en el panel
     processed = 0
-    while (cmd := claim_next()) is not None:
-        apply_result(cmd, executor.run(cmd))
-        processed += 1
-        if cmd.status == Command.Status.NEEDS_HUMAN and cmd.error_code == "LOGIN_REQUIRED":
-            break  # sin sesión no tiene sentido seguir
+    try:
+        while (cmd := claim_next()) is not None:
+            apply_result(cmd, executor.run(cmd))
+            processed += 1
+            if cmd.status == Command.Status.NEEDS_HUMAN and cmd.error_code in ("LOGIN_REQUIRED", "UI_CHANGED"):
+                break  # sin sesión o con la interfaz cambiada no tiene sentido seguir
+    finally:
+        getattr(executor, "close", lambda: None)()
     return processed

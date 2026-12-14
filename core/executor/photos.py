@@ -6,11 +6,10 @@ la interfaz web. Este módulo tiene dos ejecutores:
 
 - AssistedExecutor (por defecto): no toca Google Fotos. Las órdenes quedan en
   el panel para que una persona las haga y las confirme.
-- PlaywrightExecutor: robot de navegador para el PILOTO (Fase 0). Arranca en
-  modo simulación (KINO_PHOTOS_DRY_RUN=1): abre el álbum, comprueba la sesión y
-  que el enlace siga funcionando, pero NO hace clic en nada. Las acciones reales
-  (quitar/añadir) se completan solo después de observar la interfaz real en el
-  álbum de prueba y obtener el GO.
+- PlaywrightExecutor: robot de navegador (core/executor/gphotos.py). Quita o
+  añade la foto en el álbum identificándola por su nombre de archivo exacto.
+  Arranca en modo simulación (KINO_PHOTOS_DRY_RUN=1): busca y verifica, pero no
+  cambia nada. Para acciones reales: KINO_PHOTOS_DRY_RUN=0.
 
 Prohibiciones (nunca implementar): borrar álbumes, mover a la papelera, cambiar
 o desactivar el uso compartido, operar álbumes no autorizados, resolver captchas
@@ -37,47 +36,76 @@ class AssistedExecutor:
 
 
 class PlaywrightExecutor:
-    name = "playwright"
-    LOGIN_HOSTS = ("accounts.google.com",)
+    """Robot de navegador. Identifica cada foto por su nombre de archivo exacto (ver gphotos.py).
 
-    def __init__(self):
+    En simulación (KINO_PHOTOS_DRY_RUN=1) busca la foto y comprueba si está en el álbum,
+    pero no hace ningún clic que cambie algo. Un mismo navegador atiende todas las
+    órdenes de una pasada del trabajador; llamar a close() al terminar.
+    """
+
+    name = "playwright"
+
+    def __init__(self, robot_factory=None):
         self.profile_dir = settings.KINO["PHOTOS_PROFILE_DIR"]
         self.dry_run = settings.KINO["PHOTOS_DRY_RUN"]
+        self.headless = settings.KINO.get("PHOTOS_HEADLESS", False)
+        self._robot_factory = robot_factory
+        self._pw = self._ctx = self._robot = None
 
-    def _open(self, playwright):
-        # Perfil persistente: la sesión de la cuenta de ventas se inicia UNA vez a mano
-        # con `python manage.py photos_login`. No se guardan contraseñas.
-        return playwright.chromium.launch_persistent_context(self.profile_dir, headless=False)
+    def _get_robot(self):
+        if self._robot is None:
+            if self._robot_factory:
+                self._robot = self._robot_factory()
+            else:
+                from playwright.sync_api import sync_playwright
+
+                from core.executor.gphotos import GooglePhotosRobot
+
+                # Perfil persistente: la sesión de ventas se inicia UNA vez con `manage.py photos_login`.
+                self._pw = sync_playwright().start()
+                self._ctx = self._pw.chromium.launch_persistent_context(
+                    self.profile_dir, headless=self.headless, locale="es-419"
+                )
+                self._robot = GooglePhotosRobot(self._ctx.new_page())
+        return self._robot
+
+    def close(self):
+        if self._ctx:
+            self._ctx.close()
+        if self._pw:
+            self._pw.stop()
+        self._pw = self._ctx = self._robot = None
 
     def run(self, command):
-        album = command.album_image.album
+        from core.executor.gphotos import RobotError
+
+        ai = command.album_image
+        album = ai.album
         if not album.authorized or album.paused:
             return Result("FAILED", "ALBUM_NOT_AUTHORIZED", "El álbum no está en la lista autorizada o está pausado.")
-        if not command.album_image.mapping_verified or not command.album_image.photos_item_locator:
-            return Result("NEEDS_HUMAN", "MAPPING_NOT_VERIFIED", "Falta identificar la foto exacta en Google Fotos.")
+        filename = (ai.photos_item_locator or ai.drive_image.filename).strip()
+        if not ai.mapping_verified or not filename:
+            return Result("NEEDS_HUMAN", "MAPPING_NOT_VERIFIED", "Falta confirmar el nombre de archivo de la foto en el álbum.")
+        if command.action not in ("REMOVE", "ADD"):
+            return Result("NEEDS_HUMAN", "UNSUPPORTED_ACTION", f"Acción {command.action} no automatizada.")
 
-        from playwright.sync_api import TimeoutError as PWTimeout
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            ctx = self._open(p)
-            try:
-                page = ctx.new_page()
-                page.goto(album.share_url, wait_until="domcontentloaded", timeout=45_000)
-                if any(h in page.url for h in self.LOGIN_HOSTS):
-                    return Result("NEEDS_HUMAN", "LOGIN_REQUIRED", "Google pide iniciar sesión. Ejecuta photos_login.")
-                if self.dry_run:
-                    return Result(
-                        "NEEDS_HUMAN", "DRY_RUN",
-                        f"Simulación: el álbum abrió en {page.url}. No se hizo ningún cambio.",
-                    )
-                # Pendiente del piloto: localizar la foto por photos_item_locator,
-                # usar «Quitar del álbum» / «Añadir a álbum» y VERIFICAR el resultado.
-                return Result("NEEDS_HUMAN", "NOT_IMPLEMENTED", "Acción real pendiente del piloto con el álbum de prueba.")
-            except PWTimeout:
+        try:
+            robot = self._get_robot()
+            if command.action == "REMOVE":
+                observed = robot.remove(filename, album.name, album.share_url, dry_run=self.dry_run)
+            else:
+                observed = robot.add(filename, album.name, dry_run=self.dry_run)
+            robot.check_album_link(album.share_url)
+            return Result("CONFIRMED", "", f"{filename} verificado por nombre de archivo en «{album.name}».", observed)
+        except RobotError as e:
+            status = "RETRYABLE_ERROR" if e.retryable else "NEEDS_HUMAN"
+            if e.code == "FORBIDDEN_ACTION":
+                status = "FAILED"
+            return Result(status, e.code, e.detail)
+        except Exception as e:  # timeouts y cambios de la interfaz de Google
+            if type(e).__name__ == "TimeoutError":
                 return Result("RETRYABLE_ERROR", "TIMEOUT", "Google Fotos no respondió a tiempo.")
-            finally:
-                ctx.close()
+            return Result("NEEDS_HUMAN", "UI_CHANGED", f"La interfaz no respondió como se esperaba: {e}"[:500])
 
 
 def get_executor():

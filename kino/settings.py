@@ -113,5 +113,8 @@ KINO = {
     "PHOTOS_EXECUTOR": os.environ.get("KINO_PHOTOS_EXECUTOR", "assisted"),  # assisted | playwright
     "PHOTOS_PROFILE_DIR": os.environ.get("KINO_PHOTOS_PROFILE_DIR", str(BASE_DIR / ".photos-profile")),
     "PHOTOS_DRY_RUN": env_bool("KINO_PHOTOS_DRY_RUN", True),
+    "PHOTOS_HEADLESS": env_bool("KINO_PHOTOS_HEADLESS", False),
+    # Clave para que la app de inventario mande agotados/disponibles a /api/agotados/.
+    "API_TOKEN": os.environ.get("KINO_API_TOKEN", ""),
     "MAX_COMMAND_ATTEMPTS": int(os.environ.get("KINO_MAX_COMMAND_ATTEMPTS", "3")),
 }
