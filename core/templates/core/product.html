@@ -5,7 +5,7 @@
   <p>Stock (último Excel válido): <b>{% if state.stock is not None %}{{ state.stock|floatformat:"-2" }}{% else %}SIN DATO{% endif %}</b></p>
   <p>Bloqueo manual: <b>{% if state.block %}SÍ{% if state.block.reason %} ({{ state.block.reason }}){% endif %} · {{ state.block.created_by }} {{ state.block.created_at|date:"d/m H:i" }}{% else %}NO{% endif %}</b></p>
   <p>Estado deseado: {% if state.desired %}<span class="tag {{ state.desired }}">{{ state.desired }}</span>{% else %}<span class="tag UNKNOWN">sin recalcular</span>{% endif %} <span class="muted">{{ state.reason }}</span></p>
-  <p>Fotos vinculadas: {{ images|length }} · Álbumes afectados: {{ state.album_images|length }}</p>
+  <p>Fotos vinculadas: {{ images|length }} · Álbumes afectados: {{ album_count }}</p>
   {% if can_operate %}
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     {% if not state.block %}

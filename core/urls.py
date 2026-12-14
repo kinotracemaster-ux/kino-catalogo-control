@@ -1,6 +1,6 @@
 from django.urls import path
 
-from core import views
+from core import api, views
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
@@ -14,4 +14,5 @@ urlpatterns = [
     path("ordenes/<int:pk>/confirmar/", views.command_confirm, name="command_confirm"),
     path("ordenes/<int:pk>/reintentar/", views.command_retry, name="command_retry"),
     path("albumes/", views.album_list, name="album_list"),
+    path("api/agotados/", api.agotados, name="api_agotados"),
 ]
