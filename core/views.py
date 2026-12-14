@@ -77,6 +77,7 @@ def product_detail(request, sku):
             request,
             product=product,
             state=state,
+            album_count=len({ai.album_id for ai in state.album_images}),
             images=product.images.select_related("drive_image"),
             commands=product.commands.select_related("album_image__album")[:20],
             history=product.manual_blocks.order_by("-created_at")[:10],
