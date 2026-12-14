@@ -209,6 +209,34 @@ class ManualBlock(models.Model):
         verbose_name_plural = "bloqueos manuales"
 
 
+class PhotoBlock(models.Model):
+    """Agotado manual de UNA foto en UN álbum (pantalla «Agotados» o la app de inventario).
+
+    Mientras está activo, esa foto debe estar fuera de ese álbum, sin importar el Excel.
+    """
+
+    album_image = models.ForeignKey(AlbumImage, on_delete=models.CASCADE, related_name="photo_blocks")
+    code = models.CharField(max_length=120, help_text="Código tal como se escribió (SKU o SKU-N° de foto)")
+    active = models.BooleanField(default=True)
+    reason = models.CharField(max_length=300, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    cleared_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    cleared_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["album_image"], condition=Q(active=True), name="one_active_photo_block"
+            )
+        ]
+        verbose_name = "agotado"
+        verbose_name_plural = "agotados"
+
+
 class Command(models.Model):
     class Action(models.TextChoices):
         REMOVE = "REMOVE", "Retirar del álbum"
