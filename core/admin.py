@@ -75,3 +75,11 @@ class AuditAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(models.PhotoBlock)
+class PhotoBlockAdmin(admin.ModelAdmin):
+    list_display = ("code", "album_image", "active", "created_by", "created_at")
+    list_filter = ("active", "album_image__album")
+    search_fields = ("code", "album_image__drive_image__filename")
+    raw_id_fields = ("album_image",)

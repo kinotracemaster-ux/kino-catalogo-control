@@ -1,13 +1,13 @@
-"""Entrada para la app de inventario: marcar SKU como agotados o disponibles.
+"""Entrada para la app de inventario: marcar códigos como agotados o disponibles.
 
 POST /api/agotados/
     Authorization: Bearer <KINO_API_TOKEN>
-    {"agotados": ["C9102L", ...], "disponibles": ["C9099L", ...]}
+    {"agotados": ["C9102L", "C9099L-2"], "disponibles": ["C8498L"], "album": "CURREN DAMA"}
 
-Agotado  -> bloqueo «Agotado desde la app» -> órdenes para QUITAR sus fotos de cada álbum.
-Disponible -> se libera SOLO un bloqueo puesto por la app (no los manuales del panel)
-              -> si el inventario lo permite, órdenes para VOLVER a añadir las fotos.
-Las fotos nunca se borran de Google Fotos; solo se quitan/añaden del álbum.
+Un código es un SKU (todas sus fotos) o SKU-N° (solo esa foto). "album" es opcional:
+sin él se aplica en todos los álbumes donde está la foto.
+Agotado -> la foto se quita del álbum. Disponible -> vuelve, salvo bloqueo o stock en cero.
+Las fotos nunca se borran de Google Fotos.
 """
 import hmac
 import json
@@ -17,10 +17,9 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from core.models import Product, normalize_sku
-from core.services import decisions
+from core.models import Album
+from core.services import agotados as svc
 
-APP_REASON = "Agotado desde la app"
 MAX_SKUS = 500
 
 
@@ -37,32 +36,28 @@ def agotados(request):
         return JsonResponse({"error": "no autorizado"}, status=401)
     try:
         data = json.loads(request.body or b"{}")
-        sold_out = [normalize_sku(s) for s in data.get("agotados", [])]
-        available = [normalize_sku(s) for s in data.get("disponibles", [])]
+        sold_out = svc.parse_codes(" ".join(map(str, data.get("agotados", []))))
+        available = svc.parse_codes(" ".join(map(str, data.get("disponibles", []))))
+        album_name = str(data.get("album") or "").strip()
     except (ValueError, TypeError, AttributeError):
         return JsonResponse({"error": "JSON inválido"}, status=400)
     if len(sold_out) + len(available) > MAX_SKUS:
-        return JsonResponse({"error": f"máximo {MAX_SKUS} SKU por llamada"}, status=400)
+        return JsonResponse({"error": f"máximo {MAX_SKUS} códigos por llamada"}, status=400)
     if set(sold_out) & set(available):
-        return JsonResponse({"error": "un SKU no puede estar agotado y disponible a la vez"}, status=400)
+        return JsonResponse({"error": "un código no puede estar agotado y disponible a la vez"}, status=400)
+    album = None
+    if album_name:
+        album = Album.objects.filter(name__iexact=album_name).first()
+        if not album:
+            return JsonResponse({"error": f"álbum no encontrado: {album_name}"}, status=400)
 
-    out = {"retiros": 0, "restauraciones": 0, "no_encontrados": [], "bloqueo_manual_se_mantiene": []}
-    for sku in sold_out:
-        product = Product.objects.filter(sku=sku).first()
-        if not product:
-            out["no_encontrados"].append(sku)
-            continue
-        _, _, cmds = decisions.block_product(product, None, APP_REASON)
-        out["retiros"] += len(cmds)
-    for sku in available:
-        product = Product.objects.filter(sku=sku).first()
-        if not product:
-            out["no_encontrados"].append(sku)
-            continue
-        block = product.active_block
-        if block and block.reason != APP_REASON:
-            out["bloqueo_manual_se_mantiene"].append(sku)
-            continue
-        _, _, cmds = decisions.release_block(product, None)
-        out["restauraciones"] += len(cmds)
+    out = {"retiros": 0, "restauraciones": 0, "no_encontrados": [], "siguen_fuera": 0}
+    res = svc.resolve(sold_out, album)
+    out["retiros"] = len(svc.agotar(res, None, "Agotado desde la app"))
+    out["no_encontrados"] += res.not_found
+    res = svc.resolve(available, album)
+    cmds, kept = svc.restaurar(res, None)
+    out["restauraciones"] = len(cmds)
+    out["siguen_fuera"] = len(kept)
+    out["no_encontrados"] += res.not_found
     return JsonResponse(out)

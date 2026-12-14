@@ -8,10 +8,10 @@ from django.test import TestCase
 
 from core.executor import gphotos, worker
 from core.executor.gphotos import PhotoInfo, RobotError
-from core.executor.photos import PlaywrightExecutor
+from core.executor.photos import PlaywrightExecutor, Result
 from core.management.commands.import_album_map import load_rows
-from core.models import Album, AlbumImage, Command, ManualBlock, Product, Visibility
-from core.services import decisions
+from core.models import Album, AlbumImage, Command, PhotoBlock, Product, Visibility
+from core.services import agotados, decisions
 
 PANEL = """Información
 Añadir una descripción
@@ -121,8 +121,9 @@ class ApiTests(TestCase):
         patcher = mock.patch.dict(settings.KINO, API_TOKEN="secreto-123")
         patcher.start()
         self.addCleanup(patcher.stop)
-        Album.objects.create(name="A", share_url="https://photos.app.goo.gl/a", owner_account="v", authorized=True)
-        load_rows([{"Álbum": "A", "SKU": "C9102L", "Archivo": "C9102L-1.png"}])
+        for name in ("A", "B"):
+            Album.objects.create(name=name, share_url=f"https://photos.app.goo.gl/{name}", owner_account="v", authorized=True)
+        load_rows([{"Álbum": a, "SKU": "C9102L", "Archivo": f"C9102L-{n}.png"} for a in ("A", "B") for n in (1, 2)])
         self.product = Product.objects.get(sku="C9102L")
 
     def post(self, body, token="secreto-123"):
@@ -133,16 +134,54 @@ class ApiTests(TestCase):
     def test_sin_clave_rechaza(self):
         self.assertEqual(self.post({"agotados": ["C9102L"]}, token="malo").status_code, 401)
 
-    def test_agotado_crea_retiro_y_disponible_libera(self):
-        r = self.post({"agotados": ["c9102l", "NOEXISTE"]}).json()
-        self.assertEqual(r["retiros"], 1)
+    def test_agotado_en_un_album_y_restaurar(self):
+        r = self.post({"agotados": ["c9102l", "NOEXISTE"], "album": "a"}).json()
+        self.assertEqual(r["retiros"], 2)
         self.assertEqual(r["no_encontrados"], ["NOEXISTE"])
-        self.assertTrue(ManualBlock.objects.filter(product=self.product, active=True).exists())
-        self.post({"disponibles": ["C9102L"]})
-        self.assertFalse(ManualBlock.objects.filter(product=self.product, active=True).exists())
-
-    def test_disponible_no_libera_bloqueo_manual(self):
-        decisions.block_product(self.product, None, "Foto dañada")
+        self.assertEqual(PhotoBlock.objects.filter(active=True).count(), 2)
         r = self.post({"disponibles": ["C9102L"]}).json()
-        self.assertEqual(r["bloqueo_manual_se_mantiene"], ["C9102L"])
-        self.assertTrue(ManualBlock.objects.filter(product=self.product, active=True).exists())
+        self.assertEqual(r["restauraciones"], 0)  # nunca salieron del álbum: se cancela el retiro pendiente
+        self.assertEqual(PhotoBlock.objects.filter(active=True).count(), 0)
+        self.assertEqual(Command.objects.filter(status="CANCELED").count(), 2)
+
+    def test_album_inexistente(self):
+        self.assertEqual(self.post({"agotados": ["C9102L"], "album": "ZZ"}).status_code, 400)
+
+
+class AgotadosTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        for name in ("A", "B"):
+            Album.objects.create(name=name, share_url=f"https://photos.app.goo.gl/{name}", owner_account="v", authorized=True)
+        load_rows([{"Álbum": a, "SKU": "C9102L", "Archivo": f"C9102L-{n}.png"} for a in ("A", "B") for n in (1, 2, 3)])
+        self.user = User.objects.create_superuser("jefe", "", "x" * 12)
+        self.client.force_login(self.user)
+
+    def test_codigos(self):
+        self.assertEqual(agotados.parse_codes("c9102l, C9102L-3\n  x1;x1"), ["C9102L", "C9102L-3", "X1"])
+        res = agotados.resolve(["C9102L-3", "C9102L", "NADA"], Album.objects.get(name="B"))
+        self.assertEqual([ai.drive_image.filename for ai in res.found["C9102L-3"]], ["C9102L-3.png"])
+        self.assertEqual(len(res.found["C9102L"]), 3)
+        self.assertEqual(res.not_found, ["NADA"])
+
+    def test_pantalla_agotar_una_foto_en_un_album(self):
+        b = Album.objects.get(name="B")
+        r = self.client.post("/agotados/", {"codes": "C9102L-2", "album": b.pk, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Agotados 1 código(s), 1 foto(s)")
+        self.assertContains(r, "C9102L-2.png")
+        cmd = Command.objects.get()
+        self.assertEqual((cmd.action, cmd.album_image.album.name), ("REMOVE", "B"))
+
+        # el robot la quita; luego se restaura desde la fila
+        worker.apply_result(cmd, Result("CONFIRMED", observed="HIDDEN"))
+        self.assertContains(self.client.get("/agotados/"), "Fuera del álbum")
+        pb = PhotoBlock.objects.get()
+        self.client.post("/agotados/", {"block": pb.pk})
+        self.assertTrue(Command.objects.filter(action="ADD", album_image__album=b).exists())
+
+    def test_excel_con_stock_no_devuelve_foto_agotada(self):
+        res = agotados.resolve(["C9102L-1"])
+        agotados.agotar(res, self.user)
+        decisions.recalculate(Product.objects.get(sku="C9102L"), Command.Source.INVENTORY, "x")
+        self.assertEqual(AlbumImage.objects.filter(desired_state="HIDDEN").count(), 2)

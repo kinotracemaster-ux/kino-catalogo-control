@@ -1,0 +1,42 @@
+{% extends "core/base.html" %}
+{% block title %}Agotados · Kino Catálogo{% endblock %}
+{% block content %}
+{% if can_operate %}
+<div class="card">
+  <h2 style="margin-top:0">Agotar o restaurar</h2>
+  <p class="muted" style="margin-top:0">Escribe uno o varios códigos (uno por línea o separados por coma).
+    <b>C9102L</b> = todas las fotos de ese reloj · <b>C9102L-3</b> = solo la foto 3 (un color).
+    La foto se quita del álbum, nunca se borra de Google Fotos.</p>
+  <form method="post">{% csrf_token %}
+    <textarea name="codes" rows="5" style="width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px" placeholder="C9102L&#10;C9099L-2" required></textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+      <select name="album">
+        <option value="">Todos los álbumes</option>
+        {% for a in albums %}<option value="{{ a.pk }}">{{ a.name }}</option>{% endfor %}
+      </select>
+      <input name="reason" placeholder="Motivo (opcional)">
+      <button class="btn-red" name="action" value="agotar">Agotar</button>
+      <button name="action" value="restaurar">Restaurar</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+<div class="card">
+  <h3 style="margin-top:0">Agotados ahora ({{ total }})</h3>
+  <p class="muted" style="margin-top:0">Pendiente = el robot aún no la quita · Fuera del álbum = verificado en Google Fotos.</p>
+  <div class="wrap"><table>
+  <tr><th>Código</th><th>Foto</th><th>Álbum</th><th>Estado en el álbum</th><th>Desde</th><th>Por</th><th></th></tr>
+  {% for b in blocks %}{% with ai=b.album_image %}
+  <tr>
+    <td><b>{{ b.code }}</b>{% if b.reason %}<br><span class="muted">{{ b.reason }}</span>{% endif %}</td>
+    <td>{{ ai.drive_image.filename }}</td>
+    <td><a href="{{ ai.album.share_url }}" target="_blank" rel="noopener">{{ ai.album }}</a></td>
+    <td>{% if ai.observed_state == "HIDDEN" %}<span class="tag HIDDEN">Fuera del álbum</span>{% else %}<span class="tag PENDING">Pendiente</span>{% endif %}</td>
+    <td>{{ b.created_at|date:"d/m/Y H:i" }}</td>
+    <td>{{ b.created_by|default:"app" }}</td>
+    <td>{% if can_operate %}<form method="post" class="inline">{% csrf_token %}<input type="hidden" name="block" value="{{ b.pk }}"><button class="btn-light">Restaurar</button></form>{% endif %}</td>
+  </tr>{% endwith %}
+  {% empty %}<tr><td colspan="7" class="muted">No hay fotos agotadas.</td></tr>{% endfor %}
+  </table></div>
+</div>
+{% endblock %}

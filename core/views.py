@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect, render
@@ -181,3 +182,44 @@ def album_list(request):
         n_pending=Count("album_images__commands", filter=Q(album_images__commands__status__in=Command.OPEN_STATUSES)),
     )
     return render(request, "core/albums.html", _ctx(request, albums=albums))
+
+
+@login_required
+def agotados(request):
+    """Pegar uno o varios códigos, elegir álbum (o todos) y agotar / restaurar. Lista de agotados."""
+    from core.models import PhotoBlock
+    from core.services import agotados as svc
+
+    albums = Album.objects.all()
+    if request.method == "POST":
+        if not has_role(request.user, "Operador"):
+            raise PermissionDenied
+        album = albums.filter(pk=request.POST.get("album") or None).first()
+        if "block" in request.POST:  # botón «Restaurar» de una fila
+            pb = get_object_or_404(PhotoBlock, pk=request.POST["block"], active=True)
+            res = svc.Resolution(found={pb.code: [pb.album_image]})
+            action = "restaurar"
+        else:
+            codes = svc.parse_codes(request.POST.get("codes", ""))[:500]
+            res = svc.resolve(codes, album)
+            action = request.POST.get("action")
+        n_photos = sum(len(v) for v in res.found.values())
+        if action == "restaurar":
+            cmds, kept = svc.restaurar(res, request.user)
+            messages.success(request, f"Restaurados {len(res.found)} código(s), {n_photos} foto(s). Órdenes para volver a añadir: {len(cmds)}.")
+            if kept:
+                messages.warning(request, f"{len(kept)} foto(s) siguen fuera porque el SKU está bloqueado o sin stock.")
+        else:
+            cmds = svc.agotar(res, request.user, request.POST.get("reason", "")[:300])
+            messages.success(request, f"Agotados {len(res.found)} código(s), {n_photos} foto(s). Órdenes para quitar del álbum: {len(cmds)}.")
+        if res.not_found:
+            where = f" en «{album}»" if album else ""
+            messages.warning(request, "No encontrados" + where + ": " + ", ".join(res.not_found))
+        return redirect("agotados")
+
+    blocks = (
+        PhotoBlock.objects.filter(active=True)
+        .select_related("album_image__album", "album_image__drive_image", "created_by")
+        .order_by("-created_at")
+    )
+    return render(request, "core/agotados.html", _ctx(request, albums=albums, blocks=blocks[:500], total=blocks.count()))

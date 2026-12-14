@@ -111,16 +111,23 @@ def recalculate(product, source, trigger, actor=None, snapshot=None):
         if state.desired is None:
             return state, created  # mantener estado previo; el tablero muestra el motivo
         for ai in AlbumImage.objects.select_for_update().filter(pk__in=[a.pk for a in state.album_images]):
-            ai.desired_state = state.desired
-            ai.save(update_fields=["desired_state"])
-            action = Command.Action.ADD if state.desired == Visibility.VISIBLE else Command.Action.REMOVE
-            _cancel_obsolete(ai, action)
-            if ai.observed_state == state.desired:
-                continue
-            cmd = _enqueue(ai, action, source, trigger, product, actor)
+            # una foto agotada a mano en ese álbum sigue fuera aunque el Excel diga que hay stock
+            desired = Visibility.HIDDEN if ai.photo_blocks.filter(active=True).exists() else state.desired
+            cmd = apply_desired(ai, desired, source, trigger, product, actor)
             if cmd:
                 created.append(cmd)
     return state, created
+
+
+def apply_desired(ai, desired, source, trigger, product, actor=None):
+    """Fija el estado deseado de una foto-en-álbum y encola la orden si hace falta."""
+    ai.desired_state = desired
+    ai.save(update_fields=["desired_state"])
+    action = Command.Action.ADD if desired == Visibility.VISIBLE else Command.Action.REMOVE
+    _cancel_obsolete(ai, action)
+    if ai.observed_state == desired:
+        return None
+    return _enqueue(ai, action, source, trigger, product, actor)
 
 
 def block_product(product, actor, reason=""):
