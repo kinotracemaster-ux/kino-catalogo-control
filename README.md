@@ -110,3 +110,44 @@ curl -X POST https://<servidor>/api/agotados/ -H "Authorization: Bearer $KINO_AP
   -H "Content-Type: application/json" -d '{"agotados":["C9102L"],"disponibles":["C9099L"]}'
 ```
 «Disponible» solo libera bloqueos puestos por la app; los bloqueos manuales del panel se respetan.
+
+## Despliegue: panel en Railway + robot en la computadora de ventas
+
+El panel, la API y la base de datos viven en **Railway**. El robot de Google Fotos corre en una
+**computadora de la oficina** (Windows) donde la cuenta de ventas inicia sesión a mano una vez:
+Google suele bloquear o pedir verificación a sesiones abiertas desde servidores. Los dos usan la
+misma base de datos, así que lo que se marca agotado en el panel o en la app lo ejecuta el robot.
+
+### 1. Railway (panel + API)
+1. railway.com → **New Project → Deploy from GitHub repo** → `kino-catalogo-control` (rama `main`).
+2. En el proyecto: **+ New → Database → PostgreSQL**.
+3. En el servicio web → **Variables**:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
+   - `DJANGO_SECRET_KEY` = una clave larga aleatoria
+   - `DJANGO_DEBUG` = `0`
+   - `DJANGO_ALLOWED_HOSTS` = `tu-app.up.railway.app`
+   - `DJANGO_CSRF_TRUSTED_ORIGINS` = `https://tu-app.up.railway.app`
+   - `KINO_API_TOKEN` = otra clave larga (la usa la app de inventario)
+   - `KINO_PHOTOS_EXECUTOR` = `assisted` (en Railway nunca `playwright`)
+4. **Settings → Networking → Generate Domain**. Railway usa el `Procfile` (`web`): migra la base,
+   crea los roles, prepara los estáticos y arranca el panel.
+5. Crear el administrador: en el servicio → **⋮ → Shell** (o `railway run`) →
+   `python manage.py createsuperuser`.
+6. En **Administración → Álbumes** registra cada álbum (nombre exacto, enlace compartido, *autorizado*)
+   y carga el mapa: `python manage.py import_album_map mapa.csv`.
+
+### 2. Computadora del robot (Windows, PowerShell)
+```powershell
+git clone https://github.com/kinotracemaster-ux/kino-catalogo-control.git
+cd kino-catalogo-control
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt playwright==1.49.1
+playwright install chromium
+copy .env.robot.example .env      # y completa DATABASE_URL con DATABASE_PUBLIC_URL de Railway
+python manage.py photos_login     # inicia sesión con ventas y cierra la ventana
+python manage.py photos_robot --file C9102L-1.png --album "PRUEBA ROBOT KINO" --album-url https://photos.app.goo.gl/kUugDcZAu32eqmjW8 --action remove
+python manage.py run_worker --drive-every 0   # deja corriendo el robot
+```
+Empieza con `KINO_PHOTOS_DRY_RUN=1` (simulación). Cuando el álbum de prueba salga bien, cambia a `0`.
+Para actualizar: `git pull` y volver a lanzar `run_worker`.
