@@ -18,10 +18,11 @@ def recover_stale():
     ).update(status=Command.Status.NEEDS_HUMAN, error_code="STALE_RUNNING")
 
 
-def claim_next():
+def claim_next(exclude_actions=()):
     with transaction.atomic():
         cmd = (
             Command.objects.select_for_update(skip_locked=True)
+            .exclude(action__in=exclude_actions)
             .filter(
                 status__in=[Command.Status.PENDING, Command.Status.RETRYABLE_ERROR],
                 album_image__album__paused=False,
@@ -136,7 +137,10 @@ def run_once():
                         note(cmd)
                         processed += 1
                         stopped = stopped or _stop(cmd)
-        while not stopped and (cmd := claim_next()) is not None:
+        # En modo por lotes, retiros y restauraciones ya se intentaron arriba: los que fallaron
+        # esperan a la siguiente pasada (no se repiten por el camino de una en una).
+        batched = (Command.Action.REMOVE, Command.Action.ADD) if hasattr(executor, "run_batch") else ()
+        while not stopped and (cmd := claim_next(batched)) is not None:
             apply_result(cmd, executor.run(cmd))
             note(cmd)
             processed += 1

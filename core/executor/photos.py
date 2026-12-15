@@ -15,6 +15,7 @@ Prohibiciones (nunca implementar): borrar álbumes, mover a la papelera, cambiar
 o desactivar el uso compartido, operar álbumes no autorizados, resolver captchas
 o eludir MFA, marcar éxito sin verificar.
 """
+import os
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -63,10 +64,15 @@ class PlaywrightExecutor:
                 from core.executor.gphotos import GooglePhotosRobot
 
                 # Perfil persistente: la sesión de ventas se inicia UNA vez con `manage.py photos_login`.
+                # Playwright (API síncrona) deja un bucle asyncio en este hilo y Django dejaría de
+                # escribir en la base («SynchronousOnlyOperation»). El trabajador es un solo hilo
+                # que no comparte conexiones, así que es seguro permitirlo.
+                os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
                 self._pw = sync_playwright().start()
                 self._ctx = self._pw.chromium.launch_persistent_context(
                     self.profile_dir, headless=self.headless, locale="es-419",
                     channel=settings.KINO["PHOTOS_BROWSER_CHANNEL"],
+                    viewport={"width": 1400, "height": 900},
                 )
                 from core.executor.album_batch import BatchRobot, IndexCache
 
