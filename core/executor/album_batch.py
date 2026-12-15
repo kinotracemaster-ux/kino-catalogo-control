@@ -30,6 +30,7 @@ from core.executor.gphotos import (
     parse_filename,
 )
 
+BATCH_SIZE = 10
 _SELECTED = re.compile(r"(\d+)\s+seleccionad[ao]s?", re.I)
 
 
@@ -343,7 +344,9 @@ class BatchRobot:
                 for label, href in results:
                     self.r._goto(href)
                     name, albums = self.r._open_info()
-                    if name == fn and album_name in albums and label not in labels:
+                    # La lista de álbumes del panel a veces sale vacía en la búsqueda: se acepta
+                    # cualquier copia con el nombre exacto y luego se cruza su fecha con el álbum.
+                    if name == fn and label not in labels:
                         labels.append(label)
                 if labels:
                     found[fn] = labels
@@ -357,22 +360,29 @@ class BatchRobot:
         index = self.cache.get(album_url)
         need = [fn for fn in filenames if not ids_for(index, fn)]
         quick = self.quick_find(album_name, need) if need else {}
-        if all(fn in quick for fn in need):
-            tiles = self.scan_album(album_url)
-            for pid in [p for p in index if p not in tiles]:
-                del index[pid]
-            ok = all(ids_for(index, fn) for fn in filenames if fn not in quick)
-            for fn, labels in quick.items():
-                for lb in labels:
-                    match = [p for p, (l, _) in tiles.items() if l == lb]
-                    if len(match) == 1:
-                        index[match[0]] = fn
-                    else:
-                        ok = False  # dos fotos con la misma fecha en el álbum: no adivinar
-            if ok:
-                self.cache.save()
-                return index, tiles
-        return self.build_index(album_url, set(filenames))
+        tiles = self.scan_album(album_url)
+        for pid in [p for p in index if p not in tiles]:
+            del index[pid]
+        missing = [fn for fn in filenames if not ids_for(index, fn)]
+        for fn, labels in quick.items():
+            hits = []
+            for lb in labels:
+                match = [p for p, (l, _) in tiles.items() if l == lb]
+                if len(match) > 1:
+                    hits = None  # dos fotos del álbum con la misma fecha: no adivinar
+                    break
+                hits += match
+            if hits:
+                for p in hits:
+                    index.setdefault(p, fn)
+                if fn in missing:
+                    missing.remove(fn)
+        self.cache.save()
+        if not missing:
+            return index, tiles
+        # Solo para lo que no se encontró: leer las fotos del álbum que aún no se conocen
+        # (las nuevas); las ya leídas no se vuelven a abrir.
+        return self.build_index(album_url, set(missing))
 
     def remove_many(self, album_name, album_url, filenames, dry_run=True) -> dict:
         """Devuelve {archivo: "HIDDEN" | RobotError}. Un solo «Eliminar del álbum» por álbum."""
@@ -416,8 +426,9 @@ class BatchRobot:
             labels[fn] = tiles[ids[0]][0] if len(ids) == 1 else [tiles[p][0] for p in ids]
         self.cache.save()
         all_ids = [p for ids in targets.values() for p in ids]
-        self._select(album_url, all_ids)
-        self._remove_selected()
+        for i in range(0, len(all_ids), BATCH_SIZE):  # tandas: Google se traba con muchas a la vez
+            self._select(album_url, all_ids[i:i + BATCH_SIZE])
+            self._remove_selected()
 
         after = self.scan_album(album_url)
         expected = len(tiles) - len(all_ids)
