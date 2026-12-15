@@ -36,8 +36,8 @@ def agotados(request):
         return JsonResponse({"error": "no autorizado"}, status=401)
     try:
         data = json.loads(request.body or b"{}")
-        sold_out = svc.parse_codes(" ".join(map(str, data.get("agotados", []))))
-        available = svc.parse_codes(" ".join(map(str, data.get("disponibles", []))))
+        sold_out = svc.parse_codes("\n".join(map(str, data.get("agotados", []))))
+        available = svc.parse_codes("\n".join(map(str, data.get("disponibles", []))))
         album_name = str(data.get("album") or "").strip()
     except (ValueError, TypeError, AttributeError):
         return JsonResponse({"error": "JSON inválido"}, status=400)

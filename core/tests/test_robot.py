@@ -83,7 +83,7 @@ class FlowTests(TestCase):
         self.product = Product.objects.get(sku="C9102L")
 
     def test_mapa_importado(self):
-        self.assertEqual(self.stats["nuevas"], 6)  # 5 + la de «OTRO» (álbum nuevo sin enlace)
+        self.assertEqual(self.stats["nuevas"], 7)  # 5 + x.webp sin SKU + la de «OTRO» (álbum nuevo sin enlace)
         self.assertEqual(self.stats["sin_sku"], 1)
         self.assertEqual(self.stats["albumes_creados"], {"OTRO"})
         otro = Album.objects.get(name="OTRO")
@@ -168,7 +168,7 @@ class AgotadosTests(TestCase):
         self.assertEqual(res.not_found, ["NADA"])
 
     def test_codigo_con_extension(self):
-        self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B", "C9102L-2"])
+        self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)
         self.assertContains(r, "Agotados 1 código(s), 2 foto(s)")
         self.assertNotContains(r, "No encontrados")
@@ -184,7 +184,7 @@ class AgotadosTests(TestCase):
         )
         f = SimpleUploadedFile("mapa.csv", csv_text.encode("utf-8"), content_type="text/csv")
         r = self.client.post("/albumes/", {"mapa": f}, follow=True)
-        self.assertContains(r, "fotos-en-álbum nuevas: 2")
+        self.assertContains(r, "fotos-en-álbum nuevas: 3")
         self.assertContains(r, "sin enlace")
         r = self.client.post("/agotados/", {"codes": "H3941G-B.JPG", "action": "agotar"}, follow=True)
         self.assertContains(r, "Agotados 1 código(s), 2 foto(s)")
@@ -402,3 +402,42 @@ class PartialLocateTests(QuickLocateTests):
         b.build_index = lambda url, wanted: (pedidos.append(sorted(wanted)) or ("LENTO", "LENTO"))
         b._locate("ALB", "A", ["X.jpg", "Y.jpg"])
         self.assertEqual(pedidos, [["Y.jpg"]])
+
+
+class AgotarPorArchivoTests(TestCase):
+    """Fotos del mapa sin SKU: se agotan con el nombre de archivo exacto."""
+
+    def setUp(self):
+        Album.objects.create(name="JUGUETES", share_url="https://photos.app.goo.gl/J", owner_account="v", authorized=True)
+        self.stats = load_rows([
+            {"Álbum": "JUGUETES", "SKU": "", "Archivo": "3.jpg"},
+            {"Álbum": "JUGUETES", "SKU": "", "Archivo": "3.jpeg"},
+            {"Álbum": "JUGUETES", "SKU": "SIN SKU CLARO", "Archivo": "Sin título-1.jpg"},
+            {"Álbum": "JUGUETES", "SKU": "2328", "Archivo": "2328-1.jpg"},
+        ])
+
+    def test_se_cargan_sin_producto(self):
+        self.assertEqual((self.stats["nuevas"], self.stats["sin_sku"]), (4, 3))
+
+    def test_nombre_exacto_sin_confundir_extension(self):
+        album = Album.objects.get(name="JUGUETES")
+        codes = agotados.parse_codes("3.jpg\nSin título-1.jpg\n3")
+        self.assertEqual(codes, ["3.jpg", "Sin título-1.jpg", "3"])
+        res = agotados.resolve(codes, album)
+        self.assertEqual([a.drive_image.filename for a in res.found["3.jpg"]], ["3.jpg"])
+        self.assertEqual([a.drive_image.filename for a in res.found["Sin título-1.jpg"]], ["Sin título-1.jpg"])
+        self.assertEqual(res.not_found, ["3"])  # sin extensión no toca fotos sin SKU
+
+    def test_agotar_crea_orden_de_retiro(self):
+        res = agotados.resolve(["3.JPEG"])
+        cmds = agotados.agotar(res, None, "prueba")
+        self.assertEqual(len(cmds), 1)
+        self.assertEqual(cmds[0].album_image.photos_item_locator, "3.jpeg")
+        self.assertIsNone(cmds[0].product)
+
+    def test_ordenes_muestra_foto_sin_sku(self):
+        from django.contrib.auth.models import User
+
+        agotados.agotar(agotados.resolve(["3.jpg"]), None)
+        self.client.force_login(User.objects.create_superuser("j2", "", "x" * 12))
+        self.assertContains(self.client.get("/ordenes/"), "3.jpg")

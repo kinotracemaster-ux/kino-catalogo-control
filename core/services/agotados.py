@@ -2,7 +2,10 @@
 
 Un código puede ser:
 - un SKU completo (C9102L): todas sus fotos;
-- un SKU con el número de foto (C9102L-3): solo esa foto (p. ej. un color).
+- un SKU con el número de foto (C9102L-3): solo esa foto (p. ej. un color);
+- con extensión (H3941G-B.JPG) vale lo mismo que sin ella si es de un SKU;
+- para una foto del mapa SIN SKU, su nombre de archivo exacto con extensión (3.jpg, «Sin título-1.jpg»,
+  22.mp4): solo ese archivo. «3.jpg» no toca «3.jpeg».
 Las fotos nunca se borran de Google Fotos: el robot solo las quita del álbum.
 """
 import re
@@ -10,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from core.models import AlbumImage, AuditEvent, Command, PhotoBlock, Product, Visibility, normalize_sku
@@ -19,13 +23,26 @@ _SPLIT = re.compile(r"[\s,;]+")
 _EXT = re.compile(r"\.(jpe?g|png|webp|heic|gif)$", re.I)
 
 
+_ANY_EXT = re.compile(r"\.[A-Za-z0-9]{2,5}$")
+
+
 def parse_codes(text):
+    """Códigos separados por línea, coma, punto y coma o espacio.
+
+    Un nombre de archivo con espacios («Sin título-1.jpg») se toma entero si va solo en su línea.
+    Con extensión se conserva tal cual (resolve() busca primero el archivo exacto).
+    """
     seen, out = set(), []
-    for raw in _SPLIT.split(text or ""):
-        code = normalize_sku(_EXT.sub("", raw.strip()))  # «H3941G-B.JPG» = «H3941G-B»
-        if code and code not in seen:
-            seen.add(code)
-            out.append(code)
+    for line in (text or "").splitlines():
+        for part in re.split(r"[,;]+", line):
+            part = part.strip()
+            tokens = [part] if " " in part and _ANY_EXT.search(part) else part.split()
+            for raw in tokens:
+                # un nombre de archivo se conserva tal cual (tildes incluidas); un SKU va en mayúsculas
+                code = raw.strip() if _ANY_EXT.search(raw) else normalize_sku(raw)
+                if code and code.casefold() not in seen:
+                    seen.add(code.casefold())
+                    out.append(code)
     return out
 
 
@@ -45,11 +62,19 @@ def resolve(codes, album=None):
     if album:
         base = base.filter(album=album)
     for code in codes:
-        product = Product.objects.filter(sku=code).first()
+        key = normalize_sku(_EXT.sub("", code)) if _ANY_EXT.search(code) else code  # «H3941G-B.JPG» = «H3941G-B»
+        product = Product.objects.filter(sku=key).first()
         if product:
             items = list(base.filter(drive_image__products__product=product).distinct())
         else:
-            items = [ai for ai in base.filter(drive_image__filename__istartswith=code) if _stem(ai.drive_image.filename) == code]
+            # sin extensión solo se buscan fotos con SKU: «3» no debe agotar 3.jpg y 3.jpeg sin SKU
+            items = [
+                ai for ai in base.filter(drive_image__filename__istartswith=key, drive_image__products__isnull=False).distinct()
+                if _stem(ai.drive_image.filename) == key
+            ]
+        if not items and _ANY_EXT.search(code):
+            # foto sin SKU: solo el archivo exacto («3.jpg» no toca «3.jpeg»)
+            items = list(base.filter(Q(drive_image__filename=code) | Q(drive_image__filename__iexact=code)))
         if items:
             res.found[code] = items
         else:
