@@ -319,3 +319,38 @@ class BatchRetryTests(BatchTests):
         self._run(robot)
         self.assertEqual([c for c in robot.calls if c[0] == "remove"], [])  # nunca el camino de una en una
         self.assertEqual(Command.objects.filter(status="RETRYABLE_ERROR").count(), 6)
+
+
+class QuickLocateTests(TestCase):
+    """Camino rápido: el buscador con comillas da la fecha y se ubica la miniatura en el álbum."""
+
+    def _robot(self, quick, tiles, index=None):
+        from core.executor.album_batch import BatchRobot
+
+        class Cache:
+            def __init__(s): s.d = {"A": dict(index or {})}
+            def get(s, url): return s.d.setdefault(url, {})
+            def save(s): pass
+            def labels(s): return {}
+        b = BatchRobot.__new__(BatchRobot)
+        b.cache = Cache()
+        b.quick_find = lambda album, fns: {k: v for k, v in quick.items() if k in fns}
+        b.scan_album = lambda url: tiles
+        b.build_index = lambda url, wanted: ("LENTO", "LENTO")
+        return b
+
+    def test_usa_el_buscador_si_la_fecha_es_unica(self):
+        tiles = {"p1": ("F - 1 jun", "h1"), "p2": ("F - 2 jun", "h2")}
+        b = self._robot({"X.jpg": ["F - 2 jun"]}, tiles)
+        index, got = b._locate("ALB", "A", ["X.jpg"])
+        self.assertEqual(index, {"p2": "X.jpg"})
+        self.assertEqual(got, tiles)
+
+    def test_fecha_repetida_en_el_album_va_a_lectura_completa(self):
+        tiles = {"p1": ("F - 2 jun", "h1"), "p2": ("F - 2 jun", "h2")}
+        b = self._robot({"X.jpg": ["F - 2 jun"]}, tiles)
+        self.assertEqual(b._locate("ALB", "A", ["X.jpg"]), ("LENTO", "LENTO"))
+
+    def test_buscador_sin_resultado_va_a_lectura_completa(self):
+        b = self._robot({}, {"p1": ("F - 1 jun", "h1")})
+        self.assertEqual(b._locate("ALB", "A", ["X.jpg"]), ("LENTO", "LENTO"))
