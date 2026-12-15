@@ -354,3 +354,41 @@ class QuickLocateTests(TestCase):
     def test_buscador_sin_resultado_va_a_lectura_completa(self):
         b = self._robot({}, {"p1": ("F - 1 jun", "h1")})
         self.assertEqual(b._locate("ALB", "A", ["X.jpg"]), ("LENTO", "LENTO"))
+
+
+class AddViaSearchTests(TestCase):
+    """Volver a poner: primero el buscador de «Añadir fotos»; el respaldo solo para lo que falle."""
+
+    def _robot(self, search_ok, present_after):
+        from core.executor.album_batch import BatchRobot
+
+        class Cache:
+            def get(s, url): return {}
+            def save(s): pass
+            def labels(s): return {"A.jpg": "F - 1", "B.jpg": "F - 2"}
+        b = BatchRobot.__new__(BatchRobot)
+        b.cache = Cache()
+        b.calls = {"scroll": []}
+        state = {"n": 0}
+
+        def build_index(url, wanted):
+            state["n"] += 1
+            if state["n"] == 1:
+                return {}, {}
+            return {f"p{i}": fn for i, fn in enumerate(present_after)}, {f"p{i}": ("", "") for i in range(len(present_after))}
+        b.build_index = build_index
+        b._add_via_search = lambda url, fn, labels: fn in search_ok
+        b._add_by_scrolling = lambda url, todo, out: b.calls["scroll"].append(sorted(todo))
+        return b
+
+    def test_buscador_ok_no_baja_por_la_biblioteca(self):
+        b = self._robot({"A.jpg", "B.jpg"}, ["A.jpg", "B.jpg"])
+        out = b.add_many("ALB", "u", ["A.jpg", "B.jpg"], dry_run=False)
+        self.assertEqual(out, {"A.jpg": "VISIBLE", "B.jpg": "VISIBLE"})
+        self.assertEqual(b.calls["scroll"], [])
+
+    def test_solo_lo_que_falla_va_al_respaldo(self):
+        b = self._robot({"A.jpg"}, ["A.jpg", "B.jpg"])
+        out = b.add_many("ALB", "u", ["A.jpg", "B.jpg"], dry_run=False)
+        self.assertEqual(b.calls["scroll"], [["B.jpg"]])
+        self.assertEqual(out["A.jpg"], "VISIBLE")

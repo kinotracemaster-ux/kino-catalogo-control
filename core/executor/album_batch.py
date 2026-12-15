@@ -225,11 +225,67 @@ class BatchRobot:
                 out[fn] = RobotError("DRY_RUN", f"Simulación: {fn} no está en «{album_name}» y se añadiría (por lote).")
             return out
 
+        # Camino rápido: buscador de «Añadir fotos» con el nombre entre comillas, una foto por vez.
+        added = [fn for fn, lbs in list(todo.items()) if self._add_via_search(album_url, fn, lbs)]
+        rest = {fn: lbs for fn, lbs in todo.items() if fn not in added}
+        if rest:
+            self._add_by_scrolling(album_url, rest, out)
+            for fn in list(todo):
+                if fn not in added and fn not in rest:
+                    todo.pop(fn)
+        if not todo:
+            return out
+
+        index, tiles = self.build_index(album_url, set(todo))
+        present = {index.get(p) for p in tiles}
+        for fn in todo:
+            out[fn] = "VISIBLE" if fn in present else RobotError(
+                "VERIFY_FAILED", f"Después de añadir, {fn} no aparece en «{album_name}» (revisar: pudo entrar otra foto con la misma fecha).", retryable=False)
+        return out
+
+    def _open_picker(self, album_url):
         self.r._goto(album_url)
         self.page.get_by_role("button", name="Añadir fotos").locator("visible=true").first.click()
         dialog = self.page.get_by_role("dialog").locator("visible=true").last
         dialog.wait_for(timeout=self.r.timeout)
         self.page.wait_for_timeout(2000)
+        return dialog
+
+    def _add_via_search(self, album_url, fn, labels) -> bool:
+        """Busca "fn" en «Añadir fotos» y marca SOLO las casillas con su etiqueta de fecha exacta
+        (cada una debe salir exactamente una vez). Si algo no cuadra, cancela sin añadir nada."""
+        try:
+            dialog = self._open_picker(album_url)
+            box = dialog.get_by_role("combobox", name="Buscar en tus fotos y álbumes")
+            if box.count() != 1:
+                raise RobotError("UI_CHANGED", "No se encontró el buscador de «Añadir fotos».")
+            box.click()
+            box.fill(f'"{fn}"')
+            self.page.keyboard.press("Enter")
+            self.page.wait_for_timeout(5000)
+            dialog = self.page.get_by_role("dialog").locator("visible=true").last
+            for lb in labels:
+                cbs = dialog.get_by_role("checkbox", name=lb, exact=True)
+                if cbs.count() != 1:
+                    raise RobotError("NOT_IN_PICKER", f"{fn}: la búsqueda no dio una única foto con su fecha.")
+                cb = cbs.first
+                if cb.get_attribute("aria-checked") != "true":
+                    cb.click()
+                    self.page.wait_for_timeout(400)
+                if cb.get_attribute("aria-checked") != "true":
+                    raise RobotError("NOT_IN_PICKER", f"{fn}: no se pudo marcar la foto.")
+            dialog.get_by_role("button", name="Hecho", exact=True).click()
+            self.page.wait_for_timeout(3000)
+            return True
+        except Exception:
+            for _ in range(2):
+                self.page.keyboard.press("Escape")
+                self.page.wait_for_timeout(500)
+            return False
+
+    def _add_by_scrolling(self, album_url, todo, out):
+        """Respaldo: bajar por la biblioteca en «Añadir fotos» hasta encontrar cada fecha."""
+        dialog = self._open_picker(album_url)
         pending = {(fn, lb): fn for fn, lbs in todo.items() for lb in lbs}
         box = dialog.bounding_box() or {"x": 300, "y": 300, "width": 600, "height": 400}
         still, last_seen = 0, None
@@ -268,16 +324,9 @@ class BatchRobot:
             todo.pop(fn, None)
         if not todo:
             self.page.keyboard.press("Escape")
-            return out
+            return
         dialog.get_by_role("button", name="Hecho", exact=True).click()
         self.page.wait_for_timeout(3000)
-
-        index, tiles = self.build_index(album_url, set(todo))
-        present = {index.get(p) for p in tiles}
-        for fn in todo:
-            out[fn] = "VISIBLE" if fn in present else RobotError(
-                "VERIFY_FAILED", f"Después de añadir, {fn} no aparece en «{album_name}» (revisar: pudo entrar otra foto con la misma fecha).", retryable=False)
-        return out
 
     # --- camino rápido: buscador con comillas ---
     def quick_find(self, album_name, filenames) -> dict[str, list[str]]:
