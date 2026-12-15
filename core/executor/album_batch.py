@@ -131,25 +131,32 @@ class BatchRobot:
         self.page.wait_for_timeout(1500)
         pending = list(ids)
         still = 0
+        seen: set[str] = set()
         for _ in range(max_scrolls):
             for pid in list(pending):
                 box = self.page.locator(f'[jslog*="{pid}"]')
                 if box.count() == 1:
                     cb = box.get_by_role("checkbox").first
                     if cb.get_attribute("aria-checked") != "true":
+                        cb.scroll_into_view_if_needed()
                         cb.focus()
                         self.page.keyboard.press("Space")
-                        self.page.wait_for_timeout(300)
+                        self.page.wait_for_timeout(400)
+                    if cb.get_attribute("aria-checked") != "true":
+                        cb.click()  # la casilla está visible: un clic la marca igual que Espacio
+                        self.page.wait_for_timeout(400)
                     if cb.get_attribute("aria-checked") == "true":
                         pending.remove(pid)
             if not pending:
                 break
-            before = self.page.evaluate("() => window.scrollY + document.body.scrollHeight")
+            # Google Fotos desplaza un panel propio y recicla miniaturas: se para cuando ya no
+            # aparecen fotos nuevas (igual que scan_album).
+            before = len(seen)
+            seen.update(photo_id(h) for _, h in self.r._tiles())
             self.page.mouse.move(700, 500)
             self.page.mouse.wheel(0, 2000)
-            self.page.wait_for_timeout(600)
-            after = self.page.evaluate("() => window.scrollY + document.body.scrollHeight")
-            still = still + 1 if after == before else 0
+            self.page.wait_for_timeout(700)
+            still = still + 1 if len(seen) == before else 0
             if still >= 4:
                 break
         if pending:
