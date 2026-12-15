@@ -28,33 +28,61 @@ def _col(row, prefix):
 
 
 def load_rows(rows):
+    """Carga en bloque (pocas consultas): el mapa completo trae miles de filas."""
     albums = {a.name.strip().upper(): a for a in Album.objects.all()}
     stats = {"filas": 0, "nuevas": 0, "sin_sku": 0, "albumes_creados": set()}
+    entries = []  # (álbum, sku, archivo)
+    for row in rows:
+        stats["filas"] += 1
+        album_name = _col(row, "Álbum") or _col(row, "Album")
+        sku = normalize_sku(_col(row, "SKU"))
+        filename = _col(row, "Archivo")
+        if not album_name or not sku or not filename or sku == "SIN SKU CLARO":
+            stats["sin_sku"] += 1
+            continue
+        entries.append((album_name, sku, filename))
+
     with transaction.atomic():
-        for row in rows:
-            stats["filas"] += 1
-            album_name = _col(row, "Álbum") or _col(row, "Album")
-            sku = _col(row, "SKU")
-            filename = _col(row, "Archivo")
-            if not album_name or not sku or not filename or sku.upper() == "SIN SKU CLARO":
-                stats["sin_sku"] += 1
-                continue
-            album = albums.get(album_name.upper())
-            if not album:
-                album = Album.objects.create(name=album_name, owner_account="ventas", authorized=False)
-                albums[album_name.upper()] = album
+        for album_name, _, _ in entries:
+            if album_name.upper() not in albums:
+                albums[album_name.upper()] = Album.objects.create(name=album_name, owner_account="ventas", authorized=False)
                 stats["albumes_creados"].add(album_name)
-            product, _ = Product.objects.get_or_create(sku=normalize_sku(sku))
-            image = DriveImage.objects.filter(filename=filename).first() or DriveImage.objects.create(
-                drive_file_id=f"gfotos:{filename}", filename=filename, folder_path="mapa de álbumes"
+
+        skus = {sku for _, sku, _ in entries}
+        Product.objects.bulk_create([Product(sku=s) for s in skus], ignore_conflicts=True)
+        products = dict(Product.objects.filter(sku__in=skus).values_list("sku", "pk"))
+
+        files = {f for _, _, f in entries}
+        images = {}
+        for pk, fn in DriveImage.objects.filter(filename__in=files).order_by("pk").values_list("pk", "filename"):
+            images.setdefault(fn, pk)
+        DriveImage.objects.bulk_create(
+            [DriveImage(drive_file_id=f"gfotos:{f}", filename=f, folder_path="mapa de álbumes") for f in files - images.keys()],
+            ignore_conflicts=True,
+        )
+        for pk, fn in DriveImage.objects.filter(filename__in=files - images.keys()).values_list("pk", "filename"):
+            images.setdefault(fn, pk)
+
+        ProductImage.objects.bulk_create(
+            [ProductImage(product_id=products[s], drive_image_id=images[f], verified=True) for _, s, f in entries],
+            ignore_conflicts=True,
+        )
+        album_ids = {albums[a.upper()].pk for a, _, _ in entries}
+        existing = set(
+            AlbumImage.objects.filter(album_id__in=album_ids, drive_image_id__in=images.values()).values_list(
+                "album_id", "drive_image_id"
             )
-            ProductImage.objects.get_or_create(product=product, drive_image=image, defaults={"verified": True})
-            _, created = AlbumImage.objects.get_or_create(
-                album=album,
-                drive_image=image,
-                defaults={"photos_item_locator": filename, "mapping_verified": True, "observed_state": "VISIBLE"},
-            )
-            stats["nuevas"] += int(created)
+        )
+        new = {}
+        for a, _, f in entries:
+            key = (albums[a.upper()].pk, images[f])
+            if key not in existing and key not in new:
+                new[key] = AlbumImage(
+                    album_id=key[0], drive_image_id=key[1],
+                    photos_item_locator=f, mapping_verified=True, observed_state="VISIBLE",
+                )
+        AlbumImage.objects.bulk_create(new.values(), ignore_conflicts=True)
+        stats["nuevas"] = len(new)
     return stats
 
 
