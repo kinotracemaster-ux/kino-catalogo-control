@@ -239,10 +239,15 @@ def agotados(request):
         .select_related("album_image__album", "album_image__drive_image", "created_by")
         .order_by("-created_at")
     )
-    from core.models import AlbumImage
+    from core.executor.worker import summary_lines
+    from core.models import AlbumImage, AuditEvent
 
+    last_run = AuditEvent.objects.filter(event_type="ROBOT_RUN").order_by("-created_at").first()
     return render(
         request,
         "core/agotados.html",
-        _ctx(request, albums=albums, blocks=blocks[:500], total=blocks.count(), has_map=AlbumImage.objects.exists()),
+        _ctx(
+            request, albums=albums, blocks=blocks[:500], total=blocks.count(), has_map=AlbumImage.objects.exists(),
+            last_run=last_run, last_run_lines=summary_lines(last_run),
+        ),
     )

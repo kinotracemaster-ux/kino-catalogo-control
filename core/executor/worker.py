@@ -39,6 +39,34 @@ def claim_next():
         return cmd
 
 
+def claim_batch(action=Command.Action.REMOVE, limit=500):
+    """Toma de una vez todas las órdenes pendientes de una acción (para agruparlas por álbum)."""
+    with transaction.atomic():
+        cmds = list(
+            Command.objects.select_for_update(skip_locked=True)
+            .filter(
+                status__in=[Command.Status.PENDING, Command.Status.RETRYABLE_ERROR],
+                action=action,
+                album_image__album__paused=False,
+                album_image__album__authorized=True,
+            )
+            .select_related("album_image__album", "album_image__drive_image")
+            .order_by("created_at")[:limit]
+        )
+        now = timezone.now()
+        for c in cmds:
+            c.status, c.attempts, c.started_at = Command.Status.RUNNING, c.attempts + 1, now
+        Command.objects.bulk_update(cmds, ["status", "attempts", "started_at"])
+    return cmds
+
+
+def release(cmds):
+    """Devuelve a la cola órdenes tomadas que no se llegaron a procesar."""
+    Command.objects.filter(pk__in=[c.pk for c in cmds], status=Command.Status.RUNNING).update(
+        status=Command.Status.PENDING, started_at=None
+    )
+
+
 def apply_result(cmd, result, actor="robot"):
     cmd.status = result.status
     cmd.error_code = result.error_code
@@ -69,17 +97,73 @@ def confirm_manually(cmd, user, evidence=""):
     AuditEvent.log(user, "COMMAND_CONFIRMED_MANUAL", f"cmd{cmd.pk}", after={"evidence": evidence})
 
 
+STOP_CODES = ("LOGIN_REQUIRED", "UI_CHANGED")
+
+
+def _stop(cmd):
+    return cmd.status == Command.Status.NEEDS_HUMAN and cmd.error_code in STOP_CODES
+
+
 def run_once():
+    """Una pasada: retiros por lotes (un álbum a la vez) y después restauraciones una a una.
+
+    El navegador solo se abre si hay órdenes (el ejecutor lo crea al primer uso) y se cierra
+    al terminar la pasada. Al final deja un resumen («ROBOT_RUN») que muestra el panel.
+    """
     executor = get_executor()
     if executor.name == "assisted":
         return 0  # en modo asistido las órdenes esperan a una persona en el panel
-    processed = 0
+    processed, summary, stopped = 0, {}, False
+
+    def note(cmd):
+        ai = cmd.album_image
+        summary.setdefault(ai.album.name, []).append(
+            {"archivo": ai.drive_image.filename, "accion": cmd.action, "estado": cmd.status, "error": cmd.error_code}
+        )
+
     try:
-        while (cmd := claim_next()) is not None:
+        if hasattr(executor, "run_batch"):
+            for action in (Command.Action.REMOVE, Command.Action.ADD):
+                groups = {}
+                for c in claim_batch(action):
+                    groups.setdefault(c.album_image.album_id, []).append(c)
+                for group in groups.values():
+                    if stopped:
+                        release(group)
+                        continue
+                    for cmd, res in zip(group, executor.run_batch(group[0].album_image.album, group, action)):
+                        apply_result(cmd, res)
+                        note(cmd)
+                        processed += 1
+                        stopped = stopped or _stop(cmd)
+        while not stopped and (cmd := claim_next()) is not None:
             apply_result(cmd, executor.run(cmd))
+            note(cmd)
             processed += 1
-            if cmd.status == Command.Status.NEEDS_HUMAN and cmd.error_code in ("LOGIN_REQUIRED", "UI_CHANGED"):
-                break  # sin sesión o con la interfaz cambiada no tiene sentido seguir
+            stopped = _stop(cmd)  # sin sesión o con la interfaz cambiada no tiene sentido seguir
     finally:
         getattr(executor, "close", lambda: None)()
+    if summary:
+        notes = getattr(executor, "last_notes", [])
+        AuditEvent.log("robot", "ROBOT_RUN", "robot", after={"albumes": summary, "avisos": notes})
     return processed
+
+
+def summary_lines(event):
+    """Texto legible del resumen de una pasada (para el panel y la consola)."""
+    data = (event.after_json or {}) if event else {}
+    lines = []
+    for album, rows in sorted(data.get("albumes", {}).items()):
+        ok = [r["archivo"] for r in rows if r["estado"] == "CONFIRMED" and r["accion"] == "REMOVE"]
+        back = [r["archivo"] for r in rows if r["estado"] == "CONFIRMED" and r["accion"] == "ADD"]
+        bad = [f'{r["archivo"]} ({r["error"] or r["estado"]})' for r in rows if r["estado"] != "CONFIRMED"]
+        parts = []
+        if ok:
+            parts.append(f"quitadas {len(ok)}: " + ", ".join(ok))
+        if back:
+            parts.append(f"vueltas a poner {len(back)}: " + ", ".join(back))
+        if bad:
+            parts.append(f"pendientes/revisar {len(bad)}: " + ", ".join(bad))
+        lines.append(f"{album} — " + " · ".join(parts))
+    lines += [f"Aviso: {a}" for a in data.get("avisos", [])]
+    return lines

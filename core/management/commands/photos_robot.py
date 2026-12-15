@@ -19,20 +19,33 @@ class Command(BaseCommand):
         parser.add_argument("--file", required=True, help="Nombre de archivo exacto, p. ej. C9102L-1.png")
         parser.add_argument("--album", required=True, help="Nombre exacto del álbum")
         parser.add_argument("--album-url", default="", help="Enlace compartido del álbum (obligatorio para remove)")
-        parser.add_argument("--action", choices=["status", "remove", "add"], default="status")
+        parser.add_argument("--action", choices=["status", "remove", "add", "lote", "lote-add"], default="status",
+                            help="lote = quitar varias (--file A.png,B.png) del álbum en una sola pasada")
         parser.add_argument("--real", action="store_true", help="Hacer el cambio (sin esto es simulación)")
 
     def handle(self, *args, **o):
-        if o["action"] == "remove" and not o["album_url"]:
+        if o["action"] in ("remove", "lote", "lote-add") and not o["album_url"]:
             raise CommandError("--album-url es obligatorio para remove")
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as p:
             ctx = p.chromium.launch_persistent_context(
-                settings.KINO["PHOTOS_PROFILE_DIR"], headless=False, locale="es-419"
+                settings.KINO["PHOTOS_PROFILE_DIR"], headless=settings.KINO["PHOTOS_HEADLESS"], locale="es-419",
+                channel=settings.KINO["PHOTOS_BROWSER_CHANNEL"],
             )
             robot = GooglePhotosRobot(ctx.new_page())
             try:
+                if o["action"] in ("lote", "lote-add"):
+                    from core.executor.album_batch import BatchRobot, IndexCache
+
+                    files = [f.strip() for f in o["file"].split(",") if f.strip()]
+                    batch = BatchRobot(robot, IndexCache(settings.KINO["PHOTOS_INDEX_FILE"]))
+                    fn_ = batch.remove_many if o["action"] == "lote" else batch.add_many
+                    out = fn_(o["album"], o["album_url"], files, dry_run=not o["real"])
+                    for fn, res in out.items():
+                        self.stdout.write(f"{fn}: {res.code + ' - ' + res.detail if isinstance(res, RobotError) else res}")
+                    robot.check_album_link(o["album_url"])
+                    return
                 if o["action"] == "status":
                     for info in robot.find_in_library(o["file"]):
                         self.stdout.write(f"{info.filename}: álbumes = {', '.join(info.albums) or '(ninguno)'}")

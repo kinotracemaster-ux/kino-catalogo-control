@@ -128,6 +128,10 @@ KINO = {
     "PHOTOS_PROFILE_DIR": os.environ.get("KINO_PHOTOS_PROFILE_DIR", str(BASE_DIR / ".photos-profile")),
     "PHOTOS_DRY_RUN": env_bool("KINO_PHOTOS_DRY_RUN", True),
     "PHOTOS_HEADLESS": env_bool("KINO_PHOTOS_HEADLESS", False),
+    # "chrome" o "msedge" para usar el navegador instalado en vez del Chromium de Playwright.
+    # Índice nombre de archivo -> foto de cada álbum (lo crea el robot; no va a GitHub).
+    "PHOTOS_INDEX_FILE": os.environ.get("KINO_PHOTOS_INDEX_FILE", str(BASE_DIR / ".photos-index.json")),
+    "PHOTOS_BROWSER_CHANNEL": os.environ.get("KINO_PHOTOS_BROWSER_CHANNEL", "") or None,
     # Clave para que la app de inventario mande agotados/disponibles a /api/agotados/.
     "API_TOKEN": os.environ.get("KINO_API_TOKEN", ""),
     "MAX_COMMAND_ATTEMPTS": int(os.environ.get("KINO_MAX_COMMAND_ATTEMPTS", "3")),
