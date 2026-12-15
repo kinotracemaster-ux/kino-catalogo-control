@@ -392,3 +392,13 @@ class AddViaSearchTests(TestCase):
         out = b.add_many("ALB", "u", ["A.jpg", "B.jpg"], dry_run=False)
         self.assertEqual(b.calls["scroll"], [["B.jpg"]])
         self.assertEqual(out["A.jpg"], "VISIBLE")
+
+
+class PartialLocateTests(QuickLocateTests):
+    def test_solo_lo_que_no_encuentra_el_buscador_se_lee(self):
+        tiles = {"p1": ("F - 1 jun", "h1"), "p2": ("F - 2 jun", "h2")}
+        b = self._robot({"X.jpg": ["F - 2 jun"]}, tiles)
+        pedidos = []
+        b.build_index = lambda url, wanted: (pedidos.append(sorted(wanted)) or ("LENTO", "LENTO"))
+        b._locate("ALB", "A", ["X.jpg", "Y.jpg"])
+        self.assertEqual(pedidos, [["Y.jpg"]])
