@@ -9,3 +9,6 @@ staticfiles/
 service-account*.json
 drive-token.json
 client_secret*.json
+
+.photos-index.json
+robot-logs/

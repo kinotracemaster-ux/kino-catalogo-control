@@ -1,0 +1,305 @@
+"""Retiro por lotes: abre cada álbum UNA vez, marca todas las fotos agotadas y las quita juntas.
+
+No depende del buscador de Google Fotos (a veces deja de dar resultados para la cuenta).
+En su lugar mantiene un índice por álbum: id de la foto dentro del álbum -> nombre de archivo,
+leído del panel «Información» recorriendo el álbum con la flecha derecha (~1 s por foto) y
+guardado en disco, así que solo la primera vez se recorre el álbum entero.
+
+Pasos de remove_many():
+1. Índice del álbum -> qué ids corresponden a los nombres de archivo pedidos.
+2. Abre cada foto elegida y comprueba el nombre de archivo (el índice podría estar viejo).
+3. Vuelve al álbum, marca las casillas de esas fotos por su id exacto y comprueba
+   «N seleccionadas».
+4. «Más opciones» -> «Eliminar del álbum» -> el diálogo debe decir «No se borrarán de tu
+   biblioteca» -> «Quitar». Nunca «Mover a la papelera».
+5. Vuelve a leer el álbum: los ids quitados ya no están y el álbum tiene N fotos menos.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from core.executor.gphotos import (
+    FILENAME_SELECTOR,
+    SAFE_REMOVE_RE,
+    GooglePhotosRobot,
+    RobotError,
+    check_menu_item,
+    parse_filename,
+)
+
+_SELECTED = re.compile(r"(\d+)\s+seleccionad[ao]s?", re.I)
+
+
+def photo_id(href: str) -> str:
+    """Id de la foto dentro del álbum, a partir de su enlace (…/photo/<id>?key=…)."""
+    return href.split("/photo/", 1)[1].split("?", 1)[0] if "/photo/" in href else ""
+
+
+def album_key(album_url: str) -> str:
+    return album_url.strip()
+
+
+def ids_for(index: dict[str, str], filename: str) -> list[str]:
+    return [pid for pid, name in index.items() if name == filename]
+
+
+class IndexCache:
+    """Archivo JSON {album: {id_foto: nombre_archivo}} en la computadora del robot."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+
+    def get(self, album_url) -> dict[str, str]:
+        return self.data.setdefault(album_key(album_url), {})
+
+    def labels(self) -> dict[str, str]:
+        """Nombre de archivo -> etiqueta de fecha («Foto - Cuadrada - 7 sept 2026, 12:25:04»).
+
+        Se guarda al quitar la foto; sirve para encontrarla luego en el selector «Añadir fotos».
+        """
+        return self.data.setdefault("__etiquetas__", {})
+
+    def save(self):
+        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=0), encoding="utf-8")
+
+
+class BatchRobot:
+    def __init__(self, robot: GooglePhotosRobot, cache: IndexCache):
+        self.r = robot
+        self.page = robot.page
+        self.cache = cache
+
+    # --- lectura del álbum ---
+    def scan_album(self, album_url, max_scrolls=400) -> dict[str, tuple[str, str]]:
+        """Todas las miniaturas del álbum, en orden: {id: (aria-label, href)}."""
+        self.r._goto(album_url)
+        self.page.wait_for_timeout(1500)
+        seen: dict[str, tuple[str, str]] = {}
+        still = 0
+        for _ in range(max_scrolls):
+            before = len(seen)
+            for label, href in self.r._tiles():
+                seen.setdefault(photo_id(href), (label, href))
+            still = still + 1 if len(seen) == before else 0
+            if still >= 4:
+                break
+            self.page.mouse.move(700, 500)
+            self.page.mouse.wheel(0, 2500)
+            self.page.wait_for_timeout(600)
+        return seen
+
+    def _current_filename(self) -> str:
+        f = self.page.locator(FILENAME_SELECTOR).first
+        f.wait_for(timeout=self.r.timeout)
+        return parse_filename(f.get_attribute("aria-label") or "")
+
+    def build_index(self, album_url, wanted: set[str]) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+        """Completa el índice hasta encontrar los nombres pedidos (o recorrer todo el álbum)."""
+        tiles = self.scan_album(album_url)
+        index = self.cache.get(album_url)
+        for pid in [p for p in index if p not in tiles]:
+            del index[pid]  # fotos que ya no están en el álbum
+        missing = [pid for pid in tiles if pid not in index]
+        if missing and not all(ids_for(index, w) for w in wanted):
+            # Abrir la primera foto sin indexar y avanzar con la flecha derecha.
+            self.r._goto(tiles[missing[0]][1])
+            self.r._open_info()
+            last = None
+            for _ in range(len(tiles) + 5):
+                pid = photo_id(self.page.url)
+                if pid == last:
+                    break  # última foto del álbum
+                if pid in tiles:
+                    index[pid] = self._current_filename()
+                last = pid
+                if all(ids_for(index, w) for w in wanted) and all(p in index for p in tiles):
+                    break
+                self.page.keyboard.press("ArrowRight")
+                self.page.wait_for_timeout(500)
+            self.cache.save()
+        return index, tiles
+
+    # --- acción ---
+    def _select(self, album_url, ids: list[str], max_scrolls=400):
+        self.r._goto(album_url)
+        self.page.wait_for_timeout(1500)
+        pending = list(ids)
+        still = 0
+        for _ in range(max_scrolls):
+            for pid in list(pending):
+                box = self.page.locator(f'[jslog*="{pid}"]')
+                if box.count() == 1:
+                    cb = box.get_by_role("checkbox").first
+                    if cb.get_attribute("aria-checked") != "true":
+                        cb.focus()
+                        self.page.keyboard.press("Space")
+                        self.page.wait_for_timeout(300)
+                    if cb.get_attribute("aria-checked") == "true":
+                        pending.remove(pid)
+            if not pending:
+                break
+            before = self.page.evaluate("() => window.scrollY + document.body.scrollHeight")
+            self.page.mouse.move(700, 500)
+            self.page.mouse.wheel(0, 2000)
+            self.page.wait_for_timeout(600)
+            after = self.page.evaluate("() => window.scrollY + document.body.scrollHeight")
+            still = still + 1 if after == before else 0
+            if still >= 4:
+                break
+        if pending:
+            self.page.keyboard.press("Escape")
+            raise RobotError("TILE_NOT_FOUND", f"No se pudieron marcar {len(pending)} foto(s) en el álbum.", retryable=True)
+        m = _SELECTED.search(self.page.locator("body").inner_text())
+        if not m or int(m.group(1)) != len(ids):
+            self.page.keyboard.press("Escape")
+            raise RobotError("SELECTION_MISMATCH", f"Se esperaban {len(ids)} seleccionadas; Google muestra {m.group(0) if m else 'otra cosa'}.")
+
+    def _remove_selected(self):
+        self.page.get_by_role("button", name="Más opciones").locator("visible=true").first.click()
+        self.page.wait_for_timeout(800)
+        items = [i for i in self.page.get_by_role("menuitem").locator("visible=true").all()
+                 if (i.inner_text().strip().splitlines() or [""])[0].strip() == "Eliminar del álbum"]
+        if len(items) != 1:
+            self.page.keyboard.press("Escape")
+            raise RobotError("UI_CHANGED", "No se encontró una única opción «Eliminar del álbum».")
+        check_menu_item((items[0].inner_text().strip().splitlines() or [""])[0].strip())
+        items[0].click()
+        dialog = self.page.get_by_role("dialog").locator("visible=true").last
+        dialog.wait_for(timeout=self.r.timeout)
+        if not SAFE_REMOVE_RE.search(dialog.inner_text()):
+            self.page.keyboard.press("Escape")
+            raise RobotError("UNEXPECTED_DIALOG", "El diálogo no confirma que las fotos se conservan; se canceló.")
+        dialog.get_by_role("button", name="Quitar", exact=True).click()
+        self.page.wait_for_timeout(3000)
+
+    def add_many(self, album_name, album_url, filenames, dry_run=True) -> dict:
+        """Vuelve a poner fotos en el álbum con «Añadir fotos», buscándolas por su etiqueta de fecha.
+
+        Devuelve {archivo: "VISIBLE" | RobotError}. Sin usar el buscador de Google Fotos.
+        """
+        out: dict = {}
+        index, tiles = self.build_index(album_url, set())
+        present = {index.get(p) for p in tiles}
+        labels = self.cache.labels()
+        todo: dict[str, str] = {}
+        for fn in filenames:
+            if fn in present:
+                out[fn] = "VISIBLE"
+            elif not labels.get(fn):
+                out[fn] = RobotError("NO_LABEL", f"No se sabe la fecha de {fn} para encontrarla; añadirla a mano.")
+            else:
+                todo[fn] = labels[fn]
+        if not todo:
+            return out
+        if dry_run:
+            for fn in todo:
+                out[fn] = RobotError("DRY_RUN", f"Simulación: {fn} no está en «{album_name}» y se añadiría (por lote).")
+            return out
+
+        self.r._goto(album_url)
+        self.page.get_by_role("button", name="Añadir fotos").locator("visible=true").first.click()
+        dialog = self.page.get_by_role("dialog").locator("visible=true").last
+        dialog.wait_for(timeout=self.r.timeout)
+        self.page.wait_for_timeout(2000)
+        pending = dict(todo)
+        box = dialog.bounding_box() or {"x": 300, "y": 300, "width": 600, "height": 400}
+        still, last_seen = 0, None
+        for _ in range(400):
+            for fn, label in list(pending.items()):
+                cbs = dialog.get_by_role("checkbox", name=label, exact=True)
+                n = cbs.count()
+                if n > 1:
+                    out[fn] = RobotError("AMBIGUOUS_LABEL", f"Hay {n} fotos con la fecha de {fn}; añadirla a mano.")
+                    del pending[fn]
+                    del todo[fn]
+                elif n == 1:
+                    cb = cbs.first
+                    if cb.get_attribute("aria-checked") != "true":
+                        cb.focus()
+                        self.page.keyboard.press("Space")
+                        self.page.wait_for_timeout(300)
+                    if cb.get_attribute("aria-checked") == "true":
+                        del pending[fn]
+            if not pending:
+                break
+            labels_now = [c.get_attribute("aria-label") for c in dialog.get_by_role("checkbox").all()[-3:]]
+            still = still + 1 if labels_now == last_seen else 0
+            if still >= 4:
+                break
+            last_seen = labels_now
+            self.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            self.page.mouse.wheel(0, 2000)
+            self.page.wait_for_timeout(700)
+        for fn in pending:
+            out[fn] = RobotError("NOT_IN_PICKER", f"No se encontró {fn} en «Añadir fotos».", retryable=True)
+            todo.pop(fn, None)
+        if not todo:
+            self.page.keyboard.press("Escape")
+            return out
+        dialog.get_by_role("button", name="Hecho", exact=True).click()
+        self.page.wait_for_timeout(3000)
+
+        index, tiles = self.build_index(album_url, set(todo))
+        present = {index.get(p) for p in tiles}
+        for fn in todo:
+            out[fn] = "VISIBLE" if fn in present else RobotError(
+                "VERIFY_FAILED", f"Después de añadir, {fn} no aparece en «{album_name}» (revisar: pudo entrar otra foto con la misma fecha).", retryable=False)
+        return out
+
+    def remove_many(self, album_name, album_url, filenames, dry_run=True) -> dict:
+        """Devuelve {archivo: "HIDDEN" | RobotError}. Un solo «Eliminar del álbum» por álbum."""
+        out: dict = {}
+        index, tiles = self.build_index(album_url, set(filenames))
+        targets: dict[str, str] = {}
+        for fn in filenames:
+            ids = [p for p in ids_for(index, fn) if p in tiles]
+            if not ids:
+                out[fn] = "HIDDEN"  # no está en el álbum: nada que hacer
+            elif len(ids) > 1:
+                out[fn] = RobotError("AMBIGUOUS_FILENAME", f"Hay {len(ids)} fotos llamadas {fn} en «{album_name}»; revisar a mano.")
+            else:
+                targets[fn] = ids[0]
+        if not targets:
+            return out
+        if dry_run:
+            for fn in targets:
+                out[fn] = RobotError("DRY_RUN", f"Simulación: {fn} está en «{album_name}» y se quitaría (por lote).")
+            return out
+
+        # Comprobar cada foto por su nombre de archivo antes de marcarla.
+        for fn, pid in list(targets.items()):
+            self.r._goto(tiles[pid][1])
+            name, _ = self.r._open_info()
+            if name != fn:
+                index.pop(pid, None)
+                out[fn] = RobotError("INDEX_STALE", f"La foto indexada como {fn} ahora es {name}; se reintentará.", retryable=True)
+                del targets[fn]
+        self.cache.save()
+        if not targets:
+            return out
+
+        for fn, pid in targets.items():
+            self.cache.labels()[fn] = tiles[pid][0]
+        self.cache.save()
+        self._select(album_url, list(targets.values()))
+        self._remove_selected()
+
+        after = self.scan_album(album_url)
+        expected = len(tiles) - len(targets)
+        for fn, pid in targets.items():
+            if pid in after:
+                out[fn] = RobotError("VERIFY_FAILED", f"{fn} sigue en «{album_name}» después de quitarla.", retryable=True)
+            else:
+                out[fn] = "HIDDEN"
+                index.pop(pid, None)
+        self.cache.save()
+        if len(after) != expected and all(v == "HIDDEN" for v in out.values()):
+            # No es un error de la foto, pero se deja constancia: alguien más cambió el álbum a la vez.
+            out["__aviso__"] = f"El álbum tenía {len(tiles)} y ahora {len(after)} (se esperaban {expected})."
+        return out

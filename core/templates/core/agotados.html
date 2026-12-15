@@ -28,6 +28,12 @@
   </form>
 </div>
 {% endif %}
+{% if last_run %}
+<div class="card">
+  <h3 style="margin-top:0">Última pasada del robot · {{ last_run.created_at|date:"d/m/Y H:i" }}</h3>
+  <ul style="margin:0;padding-left:18px">{% for line in last_run_lines %}<li>{{ line }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 <div class="card">
   <h3 style="margin-top:0">Agotados ahora ({{ total }})</h3>
   <p class="muted" style="margin-top:0">Pendiente = el robot aún no la quita · Fuera del álbum = verificado en Google Fotos.</p>

@@ -14,7 +14,9 @@ class Command(BaseCommand):
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(settings.KINO["PHOTOS_PROFILE_DIR"], headless=False)
+            ctx = p.chromium.launch_persistent_context(
+                settings.KINO["PHOTOS_PROFILE_DIR"], headless=False, channel=settings.KINO["PHOTOS_BROWSER_CHANNEL"]
+            )
             page = ctx.new_page()
             page.goto("https://photos.google.com/albums")
             self.stdout.write("Inicia sesión con el correo de ventas y luego cierra el navegador.")

@@ -219,3 +219,90 @@ class AgotadosTests(TestCase):
         agotados.agotar(res, self.user)
         decisions.recalculate(Product.objects.get(sku="C9102L"), Command.Source.INVENTORY, "x")
         self.assertEqual(AlbumImage.objects.filter(desired_state="HIDDEN").count(), 2)
+
+class BatchRobotFake(FakeRobot):
+    def __init__(self, albums_by_file):
+        super().__init__(albums_by_file)
+        self.batches = []
+
+    def remove_many(self, album, url, filenames, dry_run=True):
+        self.batches.append((album, sorted(filenames), dry_run))
+        out = {}
+        for fn in filenames:
+            if dry_run:
+                out[fn] = RobotError("DRY_RUN", "sim")
+            else:
+                self.albums[fn].discard(album)
+                out[fn] = "HIDDEN"
+        return out
+
+
+class BatchTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        for name in ("A", "B"):
+            Album.objects.create(name=name, share_url=f"https://photos.app.goo.gl/{name}", owner_account="v", authorized=True)
+        load_rows([{"Álbum": a, "SKU": "C9102L", "Archivo": f"C9102L-{n}.png"} for a in ("A", "B") for n in (1, 2, 3)])
+        self.user = User.objects.create_superuser("jefe", "", "x" * 12)
+        self.client.force_login(self.user)
+
+    def _run(self, robot, dry_run=False):
+        with mock.patch.dict(settings.KINO, PHOTOS_DRY_RUN=dry_run):
+            ex = PlaywrightExecutor(robot_factory=lambda: robot)
+            with mock.patch.object(worker, "get_executor", return_value=ex):
+                return worker.run_once()
+
+    def test_un_lote_por_album_y_resumen(self):
+        from core.models import AuditEvent
+
+        robot = BatchRobotFake({f"C9102L-{n}.png": {"A", "B"} for n in (1, 2, 3)})
+        agotados.agotar(agotados.resolve(["C9102L"]), self.user)
+        self.assertEqual(self._run(robot), 6)
+        self.assertEqual(sorted(b[0] for b in robot.batches), ["A", "B"])  # 2 pasadas, no 6
+        self.assertTrue(all(len(b[1]) == 3 for b in robot.batches))
+        self.assertEqual(Command.objects.filter(status="CONFIRMED").count(), 6)
+        self.assertEqual(AlbumImage.objects.filter(observed_state=Visibility.HIDDEN).count(), 6)
+        ev = AuditEvent.objects.get(event_type="ROBOT_RUN")
+        self.assertIn("quitadas 3", worker.summary_lines(ev)[0])
+        r = self.client.get("/agotados/")
+        self.assertContains(r, "Última pasada del robot")
+        self.assertContains(r, "Fuera del álbum")
+
+    def test_lote_en_simulacion_no_cambia_nada(self):
+        robot = BatchRobotFake({f"C9102L-{n}.png": {"A", "B"} for n in (1, 2, 3)})
+        agotados.agotar(agotados.resolve(["C9102L"]), self.user)
+        self._run(robot, dry_run=True)
+        self.assertEqual(Command.objects.filter(status="NEEDS_HUMAN", error_code="DRY_RUN").count(), 6)
+        self.assertTrue(all(a == {"A", "B"} for a in robot.albums.values()))
+
+    def test_sin_ordenes_no_abre_navegador(self):
+        opened = []
+        self.assertEqual(self._run_factory(lambda: opened.append(1)), 0)
+        self.assertEqual(opened, [])
+
+    def _run_factory(self, factory):
+        ex = PlaywrightExecutor(robot_factory=factory)
+        with mock.patch.object(worker, "get_executor", return_value=ex):
+            return worker.run_once()
+
+
+class AlbumBatchHelperTests(TestCase):
+    def test_id_y_busqueda_en_indice(self):
+        from core.executor import album_batch as ab
+
+        href = "https://photos.google.com/share/X/photo/AF1QipABC?key=k"
+        self.assertEqual(ab.photo_id(href), "AF1QipABC")
+        self.assertEqual(ab.photo_id("https://photos.google.com/share/X"), "")
+        idx = {"a": "C9102L-1.png", "b": "C9102L-2.png", "c": "C9102L-1.png"}
+        self.assertEqual(ab.ids_for(idx, "C9102L-1.png"), ["a", "c"])
+
+    def test_indice_en_disco(self):
+        import tempfile, os
+        from core.executor.album_batch import IndexCache
+
+        path = os.path.join(tempfile.mkdtemp(), "i.json")
+        c = IndexCache(path)
+        c.get("u")["id1"] = "F.png"
+        c.save()
+        self.assertEqual(IndexCache(path).get("u"), {"id1": "F.png"})

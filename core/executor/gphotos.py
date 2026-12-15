@@ -26,7 +26,8 @@ from urllib.parse import quote, urljoin
 SEARCH_URL = "https://photos.google.com/search/{}"
 LOGIN_HOSTS = ("accounts.google.com",)
 ALLOWED_MENU_ITEMS = ("Eliminar del álbum", "Añadir a un álbum")
-SAFE_REMOVE_TEXT = "No se borrarán de tu biblioteca"
+# Google usa singular o plural según cuántas fotos («No se borrará(n) de tu biblioteca»).
+SAFE_REMOVE_RE = re.compile(r"No se borrar[áa]n? de tu biblioteca")
 TILE_SELECTOR = 'a[href*="/photo/"][aria-label]'
 FILENAME_SELECTOR = '[aria-label^="Nombre del archivo:"]:visible'
 _COUNT_LINE = re.compile(r"^\d[\d.]*\s+elementos?\b", re.I)
@@ -102,16 +103,24 @@ class GooglePhotosRobot:
     def _tiles(self):
         out = []
         for a in self.page.locator(TILE_SELECTOR).all():
-            label, href = a.get_attribute("aria-label"), a.get_attribute("href")
+            label = a.get_attribute("aria-label")
+            # a.href ya viene resuelto por el navegador (respeta <base>); los href son relativos ("./search/...").
+            href = a.evaluate("e => e.href") or urljoin(self.page.url, a.get_attribute("href") or "")
             if label and href and (label.startswith("Foto") or label.startswith("Vídeo")):
-                out.append((label, urljoin(self.page.url, href)))
+                out.append((label, href))
         return out
 
     def _open_info(self) -> tuple[str, list[str]]:
         """Con una foto abierta, abre «Información» y devuelve (nombre de archivo, álbumes)."""
         fname = self.page.locator(FILENAME_SELECTOR)
-        if not fname.count():
-            self.page.get_by_role("button", name=re.compile(r"^(Abrir )?informaci[oó]n", re.I)).locator("visible=true").first.click()
+        info_btn = self.page.get_by_role("button", name=re.compile(r"^(Abrir )?informaci[oó]n", re.I)).locator("visible=true")
+        # El panel recuerda si estaba abierto: esperar a que cargue antes de pulsar (pulsar lo cerraría).
+        for _ in range(3):
+            try:
+                fname.first.wait_for(timeout=4000)
+                break
+            except Exception:
+                info_btn.first.click()
         fname.first.wait_for(timeout=self.timeout)
         filename = parse_filename(fname.first.get_attribute("aria-label") or "")
         panel_text = fname.first.locator("xpath=ancestor::*[.//*[normalize-space()='Álbumes']][1]").inner_text()
@@ -120,7 +129,14 @@ class GooglePhotosRobot:
     def _click_menu(self, text):
         check_menu_item(text)
         self.page.get_by_role("button", name="Más opciones").locator("visible=true").last.click()
-        self.page.get_by_role("menuitem", name=text, exact=True).locator("visible=true").first.click()
+        # El nombre accesible puede incluir el atajo («Eliminar del álbum - #»): comparar la 1.ª línea exacta.
+        items = [m for m in self.page.get_by_role("menuitem").locator("visible=true").all()
+                 if (m.inner_text().strip().splitlines() or [""])[0].strip() == text]
+        if len(items) != 1:
+            self.page.keyboard.press("Escape")
+            raise RobotError("UI_CHANGED", f"No se encontró una única opción «{text}» en el menú.")
+        check_menu_item((items[0].inner_text().strip().splitlines() or [""])[0].strip())
+        items[0].click()
 
     # --- búsqueda por nombre de archivo ---
     def find_in_library(self, filename) -> list[PhotoInfo]:
@@ -161,7 +177,7 @@ class GooglePhotosRobot:
             self._click_menu("Eliminar del álbum")
             dialog = self.page.get_by_role("dialog").locator("visible=true").last
             dialog.wait_for(timeout=self.timeout)
-            if SAFE_REMOVE_TEXT not in dialog.inner_text():
+            if not SAFE_REMOVE_RE.search(dialog.inner_text()):
                 self.page.keyboard.press("Escape")
                 raise RobotError("UNEXPECTED_DIALOG", "El diálogo no confirma que la foto se conserva; se canceló.")
             dialog.get_by_role("button", name="Quitar", exact=True).click()
@@ -184,11 +200,13 @@ class GooglePhotosRobot:
         dialog.wait_for(timeout=self.timeout)
         dialog.get_by_role("textbox").first.fill(album_name)
         self.page.wait_for_timeout(1500)
-        option = dialog.get_by_text(album_name, exact=True)
-        if option.count() != 1:
+        # Cada álbum es un <li role="option" aria-label="NOMBRE · 8 elementos · Compartido">: nombre exacto.
+        options = [o for o in dialog.get_by_role("option").all()
+                   if (o.get_attribute("aria-label") or "").split("·")[0].strip() == album_name]
+        if len(options) != 1:
             self.page.keyboard.press("Escape")
             raise RobotError("ALBUM_NOT_FOUND", f"No se encontró un único álbum «{album_name}» en la lista.")
-        option.click()
+        options[0].click()
         self.page.wait_for_timeout(2500)
         return self._verify(filename, album_name, expect_in_album=True)
 
