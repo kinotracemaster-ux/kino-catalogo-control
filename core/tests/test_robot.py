@@ -306,3 +306,16 @@ class AlbumBatchHelperTests(TestCase):
         c.get("u")["id1"] = "F.png"
         c.save()
         self.assertEqual(IndexCache(path).get("u"), {"id1": "F.png"})
+
+class BatchRetryTests(BatchTests):
+    def test_fallo_del_lote_no_se_repite_una_por_una(self):
+        class Falla(BatchRobotFake):
+            def remove_many(self, album, url, filenames, dry_run=True):
+                self.batches.append(album)
+                return {fn: RobotError("TILE_NOT_FOUND", "x", retryable=True) for fn in filenames}
+
+        robot = Falla({f"C9102L-{n}.png": {"A", "B"} for n in (1, 2, 3)})
+        agotados.agotar(agotados.resolve(["C9102L"]), self.user)
+        self._run(robot)
+        self.assertEqual([c for c in robot.calls if c[0] == "remove"], [])  # nunca el camino de una en una
+        self.assertEqual(Command.objects.filter(status="RETRYABLE_ERROR").count(), 6)
