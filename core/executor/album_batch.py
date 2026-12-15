@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import quote
 from pathlib import Path
 
 from core.executor.gphotos import (
@@ -278,10 +279,56 @@ class BatchRobot:
                 "VERIFY_FAILED", f"Después de añadir, {fn} no aparece en «{album_name}» (revisar: pudo entrar otra foto con la misma fecha).", retryable=False)
         return out
 
+    # --- camino rápido: buscador con comillas ---
+    def quick_find(self, album_name, filenames) -> dict[str, list[str]]:
+        """Busca cada nombre ENTRE COMILLAS (coincidencia exacta de texto) y devuelve
+        {archivo: [etiquetas de fecha]} de los resultados cuyo nombre de archivo es exactamente ese
+        y que están en el álbum. Si el buscador no responde, el archivo no sale (se usará el índice)."""
+        found: dict[str, list[str]] = {}
+        for fn in filenames:
+            try:
+                self.page.goto("https://photos.google.com/search/" + quote(f'"{fn}"'), wait_until="domcontentloaded")
+                self.page.wait_for_timeout(5000)
+                results = self.r._tiles()[:12]
+                labels = []
+                for label, href in results:
+                    self.r._goto(href)
+                    name, albums = self.r._open_info()
+                    if name == fn and album_name in albums and label not in labels:
+                        labels.append(label)
+                if labels:
+                    found[fn] = labels
+            except Exception:
+                continue
+        return found
+
+    def _locate(self, album_name, album_url, filenames):
+        """Índice y miniaturas del álbum: primero el buscador (rápido); si algo no cuadra,
+        la lectura completa del álbum (lenta la primera vez, siempre exacta)."""
+        index = self.cache.get(album_url)
+        need = [fn for fn in filenames if not ids_for(index, fn)]
+        quick = self.quick_find(album_name, need) if need else {}
+        if all(fn in quick for fn in need):
+            tiles = self.scan_album(album_url)
+            for pid in [p for p in index if p not in tiles]:
+                del index[pid]
+            ok = all(ids_for(index, fn) for fn in filenames if fn not in quick)
+            for fn, labels in quick.items():
+                for lb in labels:
+                    match = [p for p, (l, _) in tiles.items() if l == lb]
+                    if len(match) == 1:
+                        index[match[0]] = fn
+                    else:
+                        ok = False  # dos fotos con la misma fecha en el álbum: no adivinar
+            if ok:
+                self.cache.save()
+                return index, tiles
+        return self.build_index(album_url, set(filenames))
+
     def remove_many(self, album_name, album_url, filenames, dry_run=True) -> dict:
         """Devuelve {archivo: "HIDDEN" | RobotError}. Un solo «Eliminar del álbum» por álbum."""
         out: dict = {}
-        index, tiles = self.build_index(album_url, set(filenames))
+        index, tiles = self._locate(album_name, album_url, filenames)
         # Un código agotado puede tener VARIAS fotos con el mismo nombre en el álbum: se quitan todas.
         targets: dict[str, list[str]] = {}
         unindexed = [p for p in tiles if p not in index]
