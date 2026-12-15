@@ -83,9 +83,11 @@ class FlowTests(TestCase):
         self.product = Product.objects.get(sku="C9102L")
 
     def test_mapa_importado(self):
-        self.assertEqual(self.stats["nuevas"], 5)
+        self.assertEqual(self.stats["nuevas"], 6)  # 5 + la de «OTRO» (álbum nuevo sin enlace)
         self.assertEqual(self.stats["sin_sku"], 1)
-        self.assertEqual(self.stats["album_no_registrado"], {"OTRO"})
+        self.assertEqual(self.stats["albumes_creados"], {"OTRO"})
+        otro = Album.objects.get(name="OTRO")
+        self.assertEqual((otro.share_url, otro.authorized), (None, False))  # el robot no lo toca
         self.assertEqual(load_rows([{"Álbum": "PRUEBA ROBOT KINO", "SKU": "C9102L", "Archivo": "C9102L-1.png"}])["nuevas"], 0)
         ai = AlbumImage.objects.first()
         self.assertTrue(ai.mapping_verified)
@@ -164,6 +166,38 @@ class AgotadosTests(TestCase):
         self.assertEqual([ai.drive_image.filename for ai in res.found["C9102L-3"]], ["C9102L-3.png"])
         self.assertEqual(len(res.found["C9102L"]), 3)
         self.assertEqual(res.not_found, ["NADA"])
+
+    def test_codigo_con_extension(self):
+        self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B", "C9102L-2"])
+        r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)
+        self.assertContains(r, "Agotados 1 código(s), 2 foto(s)")
+        self.assertNotContains(r, "No encontrados")
+
+    def test_cargar_mapa_desde_el_panel(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        csv_text = (
+            "\ufeffÁlbum,SKU,N° foto,Archivo (carpeta local = álbum),Observación\n"
+            "T5,H3941G-B,,H3941G-B.jpg,variante B\n"
+            "T5,H3941G-B,1,H3941G-B-1.png,\n"
+            "T5,SIN SKU CLARO,,raro.jpg,\n"
+        )
+        f = SimpleUploadedFile("mapa.csv", csv_text.encode("utf-8"), content_type="text/csv")
+        r = self.client.post("/albumes/", {"mapa": f}, follow=True)
+        self.assertContains(r, "fotos-en-álbum nuevas: 2")
+        self.assertContains(r, "sin enlace")
+        r = self.client.post("/agotados/", {"codes": "H3941G-B.JPG", "action": "agotar"}, follow=True)
+        self.assertContains(r, "Agotados 1 código(s), 2 foto(s)")
+        self.assertContains(r, "H3941G-B-1.png")
+        # álbum sin enlace: la orden queda, pero el robot no actúa
+        cmd = Command.objects.filter(album_image__album__name="T5").first()
+        self.assertEqual(PlaywrightExecutor(robot_factory=lambda: None).run(cmd).error_code, "ALBUM_NOT_AUTHORIZED")
+
+    def test_aviso_sin_mapa(self):
+        from core.models import AlbumImage
+
+        AlbumImage.objects.all().delete()
+        self.assertContains(self.client.get("/agotados/"), "Todavía no hay fotos cargadas")
 
     def test_pantalla_agotar_una_foto_en_un_album(self):
         b = Album.objects.get(name="B")

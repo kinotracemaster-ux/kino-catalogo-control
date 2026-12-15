@@ -28,7 +28,7 @@ class AlbumAdmin(admin.ModelAdmin):
     list_filter = ["authorized", "paused"]
 
     def get_readonly_fields(self, request, obj=None):
-        return ["share_url"] if obj else []  # el enlace original no se cambia una vez registrado
+        return ["share_url"] if obj and obj.share_url else []  # el enlace original no se cambia una vez registrado
 
 
 @admin.register(models.AlbumImage)

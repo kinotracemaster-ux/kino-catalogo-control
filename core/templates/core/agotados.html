@@ -1,11 +1,18 @@
 {% extends "core/base.html" %}
 {% block title %}Agotados · Kino Catálogo{% endblock %}
 {% block content %}
+{% if not has_map %}
+<div class="card" style="border-color:#e0a800;background:#fff8e1">
+  <b>Todavía no hay fotos cargadas</b>, por eso ningún código se encuentra.
+  Carga el mapa de álbumes (CSV del «Mapa general») en <a href="{% url 'album_list' %}">Álbumes</a>.
+</div>
+{% endif %}
 {% if can_operate %}
 <div class="card">
   <h2 style="margin-top:0">Agotar o restaurar</h2>
   <p class="muted" style="margin-top:0">Escribe uno o varios códigos (uno por línea o separados por coma).
     <b>C9102L</b> = todas las fotos de ese reloj · <b>C9102L-3</b> = solo la foto 3 (un color).
+    También sirve el nombre del archivo (H3941G-B.JPG).
     La foto se quita del álbum, nunca se borra de Google Fotos.</p>
   <form method="post">{% csrf_token %}
     <textarea name="codes" rows="5" style="width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px" placeholder="C9102L&#10;C9099L-2" required></textarea>
@@ -30,7 +37,7 @@
   <tr>
     <td><b>{{ b.code }}</b>{% if b.reason %}<br><span class="muted">{{ b.reason }}</span>{% endif %}</td>
     <td>{{ ai.drive_image.filename }}</td>
-    <td><a href="{{ ai.album.share_url }}" target="_blank" rel="noopener">{{ ai.album }}</a></td>
+    <td>{% if ai.album.share_url %}<a href="{{ ai.album.share_url }}" target="_blank" rel="noopener">{{ ai.album }}</a>{% else %}{{ ai.album }}{% endif %}</td>
     <td>{% if ai.observed_state == "HIDDEN" %}<span class="tag HIDDEN">Fuera del álbum</span>{% else %}<span class="tag PENDING">Pendiente</span>{% endif %}</td>
     <td>{{ b.created_at|date:"d/m/Y H:i" }}</td>
     <td>{{ b.created_by|default:"app" }}</td>

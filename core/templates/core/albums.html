@@ -1,9 +1,22 @@
 {% extends "core/base.html" %}
 {% block content %}
+{% if can_supervise %}
+<div class="card">
+  <h3 style="margin-top:0">Cargar mapa de álbumes</h3>
+  <p class="muted" style="margin-top:0">En Google Sheets abre el «Mapa general», pestaña <b>Mapa general</b> →
+    Archivo → Descargar → <b>CSV</b>, y súbelo aquí. Columnas: Álbum, SKU, N° foto, Archivo, Observación.
+    Volver a cargarlo solo agrega lo nuevo. Los álbumes sin enlace se crean, pero el robot no los toca
+    hasta poner su enlace y marcarlos <i>autorizado</i> en Administración.</p>
+  <form method="post" enctype="multipart/form-data">{% csrf_token %}
+    <input type="file" name="mapa" accept=".csv,text/csv" required>
+    <button>Cargar mapa</button>
+  </form>
+</div>
+{% endif %}
 <div class="card"><div class="wrap"><table>
 <tr><th>Álbum</th><th>Cuenta</th><th>Fotos</th><th>Visibles confirmadas</th><th>Órdenes abiertas</th><th>Estado</th></tr>
-{% for a in albums %}<tr><td><a href="{{ a.share_url }}" target="_blank" rel="noopener">{{ a.name }}</a></td><td>{{ a.owner_account }}</td><td>{{ a.n_images }}</td><td>{{ a.n_visible }}</td><td>{{ a.n_pending }}</td>
-<td>{% if not a.authorized %}<span class="tag">no autorizado</span>{% elif a.paused %}<span class="tag PENDING">pausado</span>{% else %}<span class="tag VALID">activo</span>{% endif %}</td></tr>
-{% empty %}<tr><td colspan="6" class="muted">Sin álbumes. Regístralos en Administración con su enlace original.</td></tr>{% endfor %}
+{% for a in albums %}<tr><td>{% if a.share_url %}<a href="{{ a.share_url }}" target="_blank" rel="noopener">{{ a.name }}</a>{% else %}{{ a.name }}{% endif %}</td><td>{{ a.owner_account }}</td><td>{{ a.n_images }}</td><td>{{ a.n_visible }}</td><td>{{ a.n_pending }}</td>
+<td>{% if not a.share_url %}<span class="tag">sin enlace</span>{% elif not a.authorized %}<span class="tag">no autorizado</span>{% elif a.paused %}<span class="tag PENDING">pausado</span>{% else %}<span class="tag VALID">activo</span>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6" class="muted">Sin álbumes. Carga el mapa arriba o regístralos en Administración.</td></tr>{% endfor %}
 </table></div></div>
 {% endblock %}
