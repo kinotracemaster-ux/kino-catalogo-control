@@ -106,23 +106,33 @@ class BatchRobot:
         for pid in [p for p in index if p not in tiles]:
             del index[pid]  # fotos que ya no están en el álbum
         missing = [pid for pid in tiles if pid not in index]
-        if missing and not all(ids_for(index, w) for w in wanted):
+        # Se indexa el álbum COMPLETO (no solo hasta encontrar lo pedido): así se ven también
+        # las fotos repetidas con el mismo nombre de archivo.
+        rounds = 0
+        while missing and rounds < 3:
+            rounds += 1
             # Abrir la primera foto sin indexar y avanzar con la flecha derecha.
             self.r._goto(tiles[missing[0]][1])
             self.r._open_info()
-            last = None
-            for _ in range(len(tiles) + 5):
+            last, stalls = None, 0
+            for _ in range(len(tiles) * 2 + 10):
                 pid = photo_id(self.page.url)
                 if pid == last:
-                    break  # última foto del álbum
-                if pid in tiles:
-                    index[pid] = self._current_filename()
-                last = pid
-                if all(ids_for(index, w) for w in wanted) and all(p in index for p in tiles):
+                    stalls += 1
+                    if stalls >= 4:
+                        break  # última foto del álbum (o ya no avanza)
+                    self.page.wait_for_timeout(700)
+                else:
+                    stalls = 0
+                    if pid in tiles and pid not in index:
+                        index[pid] = self._current_filename()
+                    last = pid
+                if all(p in index for p in tiles):
                     break
                 self.page.keyboard.press("ArrowRight")
                 self.page.wait_for_timeout(500)
             self.cache.save()
+            missing = [pid for pid in tiles if pid not in index]
         return index, tiles
 
     # --- acción ---
@@ -162,7 +172,12 @@ class BatchRobot:
         if pending:
             self.page.keyboard.press("Escape")
             raise RobotError("TILE_NOT_FOUND", f"No se pudieron marcar {len(pending)} foto(s) en el álbum.", retryable=True)
-        m = _SELECTED.search(self.page.locator("body").inner_text())
+        m = None
+        for _ in range(10):  # la barra «N seleccionadas» tarda un momento en aparecer
+            m = _SELECTED.search(self.page.locator("body").inner_text())
+            if m and int(m.group(1)) == len(ids):
+                break
+            self.page.wait_for_timeout(400)
         if not m or int(m.group(1)) != len(ids):
             self.page.keyboard.press("Escape")
             raise RobotError("SELECTION_MISMATCH", f"Se esperaban {len(ids)} seleccionadas; Google muestra {m.group(0) if m else 'otra cosa'}.")
@@ -194,14 +209,14 @@ class BatchRobot:
         index, tiles = self.build_index(album_url, set())
         present = {index.get(p) for p in tiles}
         labels = self.cache.labels()
-        todo: dict[str, str] = {}
+        todo: dict[str, list[str]] = {}
         for fn in filenames:
             if fn in present:
                 out[fn] = "VISIBLE"
             elif not labels.get(fn):
                 out[fn] = RobotError("NO_LABEL", f"No se sabe la fecha de {fn} para encontrarla; añadirla a mano.")
             else:
-                todo[fn] = labels[fn]
+                todo[fn] = labels[fn] if isinstance(labels[fn], list) else [labels[fn]]
         if not todo:
             return out
         if dry_run:
@@ -214,17 +229,21 @@ class BatchRobot:
         dialog = self.page.get_by_role("dialog").locator("visible=true").last
         dialog.wait_for(timeout=self.r.timeout)
         self.page.wait_for_timeout(2000)
-        pending = dict(todo)
+        pending = {(fn, lb): fn for fn, lbs in todo.items() for lb in lbs}
         box = dialog.bounding_box() or {"x": 300, "y": 300, "width": 600, "height": 400}
         still, last_seen = 0, None
         for _ in range(400):
-            for fn, label in list(pending.items()):
+            for key in list(pending):
+                if key not in pending:
+                    continue
+                fn, label = key
                 cbs = dialog.get_by_role("checkbox", name=label, exact=True)
                 n = cbs.count()
                 if n > 1:
                     out[fn] = RobotError("AMBIGUOUS_LABEL", f"Hay {n} fotos con la fecha de {fn}; añadirla a mano.")
-                    del pending[fn]
-                    del todo[fn]
+                    for k in [k for k in pending if k[0] == fn]:
+                        del pending[k]
+                    todo.pop(fn, None)
                 elif n == 1:
                     cb = cbs.first
                     if cb.get_attribute("aria-checked") != "true":
@@ -232,7 +251,7 @@ class BatchRobot:
                         self.page.keyboard.press("Space")
                         self.page.wait_for_timeout(300)
                     if cb.get_attribute("aria-checked") == "true":
-                        del pending[fn]
+                        del pending[key]
             if not pending:
                 break
             labels_now = [c.get_attribute("aria-label") for c in dialog.get_by_role("checkbox").all()[-3:]]
@@ -243,7 +262,7 @@ class BatchRobot:
             self.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             self.page.mouse.wheel(0, 2000)
             self.page.wait_for_timeout(700)
-        for fn in pending:
+        for fn in {k[0] for k in pending}:
             out[fn] = RobotError("NOT_IN_PICKER", f"No se encontró {fn} en «Añadir fotos».", retryable=True)
             todo.pop(fn, None)
         if not todo:
@@ -263,48 +282,58 @@ class BatchRobot:
         """Devuelve {archivo: "HIDDEN" | RobotError}. Un solo «Eliminar del álbum» por álbum."""
         out: dict = {}
         index, tiles = self.build_index(album_url, set(filenames))
-        targets: dict[str, str] = {}
+        # Un código agotado puede tener VARIAS fotos con el mismo nombre en el álbum: se quitan todas.
+        targets: dict[str, list[str]] = {}
+        unindexed = [p for p in tiles if p not in index]
         for fn in filenames:
             ids = [p for p in ids_for(index, fn) if p in tiles]
-            if not ids:
-                out[fn] = "HIDDEN"  # no está en el álbum: nada que hacer
-            elif len(ids) > 1:
-                out[fn] = RobotError("AMBIGUOUS_FILENAME", f"Hay {len(ids)} fotos llamadas {fn} en «{album_name}»; revisar a mano.")
+            if ids:
+                targets[fn] = ids
+            elif unindexed:
+                out[fn] = RobotError("INDEX_INCOMPLETE", f"Quedan {len(unindexed)} fotos de «{album_name}» sin leer; se reintentará.", retryable=True)
             else:
-                targets[fn] = ids[0]
+                out[fn] = "HIDDEN"  # no está en el álbum: nada que hacer
         if not targets:
             return out
         if dry_run:
-            for fn in targets:
-                out[fn] = RobotError("DRY_RUN", f"Simulación: {fn} está en «{album_name}» y se quitaría (por lote).")
+            for fn, ids in targets.items():
+                extra = f" ({len(ids)} fotos con ese nombre)" if len(ids) > 1 else ""
+                out[fn] = RobotError("DRY_RUN", f"Simulación: {fn} está en «{album_name}»{extra} y se quitaría (por lote).")
             return out
 
         # Comprobar cada foto por su nombre de archivo antes de marcarla.
-        for fn, pid in list(targets.items()):
-            self.r._goto(tiles[pid][1])
-            name, _ = self.r._open_info()
-            if name != fn:
-                index.pop(pid, None)
-                out[fn] = RobotError("INDEX_STALE", f"La foto indexada como {fn} ahora es {name}; se reintentará.", retryable=True)
-                del targets[fn]
+        for fn, ids in list(targets.items()):
+            for pid in ids:
+                self.r._goto(tiles[pid][1])
+                name, _ = self.r._open_info()
+                if name != fn:
+                    index.pop(pid, None)
+                    out[fn] = RobotError("INDEX_STALE", f"La foto indexada como {fn} ahora es {name}; se reintentará.", retryable=True)
+                    del targets[fn]
+                    break
         self.cache.save()
         if not targets:
             return out
 
-        for fn, pid in targets.items():
-            self.cache.labels()[fn] = tiles[pid][0]
+        labels = self.cache.labels()
+        for fn, ids in targets.items():
+            labels[fn] = tiles[ids[0]][0] if len(ids) == 1 else [tiles[p][0] for p in ids]
         self.cache.save()
-        self._select(album_url, list(targets.values()))
+        all_ids = [p for ids in targets.values() for p in ids]
+        self._select(album_url, all_ids)
         self._remove_selected()
 
         after = self.scan_album(album_url)
-        expected = len(tiles) - len(targets)
-        for fn, pid in targets.items():
-            if pid in after:
-                out[fn] = RobotError("VERIFY_FAILED", f"{fn} sigue en «{album_name}» después de quitarla.", retryable=True)
+        expected = len(tiles) - len(all_ids)
+        for fn, ids in targets.items():
+            left = [p for p in ids if p in after]
+            if left:
+                out[fn] = RobotError("VERIFY_FAILED", f"{fn}: {len(left)} de {len(ids)} foto(s) siguen en «{album_name}» después de quitarlas.", retryable=True)
             else:
                 out[fn] = "HIDDEN"
-                index.pop(pid, None)
+            for p in ids:
+                if p not in after:
+                    index.pop(p, None)
         self.cache.save()
         if len(after) != expected and all(v == "HIDDEN" for v in out.values()):
             # No es un error de la foto, pero se deja constancia: alguien más cambió el álbum a la vez.
