@@ -127,7 +127,12 @@ class BatchRobot:
                 else:
                     stalls = 0
                     if pid in tiles and pid not in index:
-                        index[pid] = self._current_filename()
+                        try:
+                            index[pid] = self._current_filename()
+                        except Exception:
+                            # Algunas fotos (p. ej. añadidas por otra cuenta o videos) no muestran
+                            # nombre de archivo: se marcan como desconocidas y se sigue con las demás.
+                            index[pid] = ""
                     last = pid
                 if all(p in index for p in tiles):
                     break

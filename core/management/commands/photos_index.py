@@ -29,6 +29,7 @@ class Command(BaseCommand):
         albums = Album.objects.filter(authorized=True).exclude(share_url="").order_by("name")
         if opts.get("album"):
             albums = albums.filter(name=opts["album"])
+        albums = [(a.name, a.share_url) for a in albums]  # leer la base ANTES de abrir Playwright
         cache = IndexCache(settings.KINO["PHOTOS_INDEX_FILE"])
         with sync_playwright() as p:
             ctx = p.chromium.launch_persistent_context(
@@ -38,13 +39,14 @@ class Command(BaseCommand):
             try:
                 page = ctx.new_page()
                 batch = BatchRobot(GooglePhotosRobot(page), cache)
-                for album in albums:
+                for name, url in albums:
                     t0 = time.time()
                     try:
-                        index, tiles = batch.build_index(album.share_url, set())
+                        index, tiles = batch.build_index(url, set())
                         done = sum(1 for p in tiles if p in index)
-                        self.stdout.write(f"{album.name}: {done} de {len(tiles)} fotos leídas ({time.time() - t0:.0f} s)")
+                        self.stdout.write(f"{name}: {done} de {len(tiles)} fotos leídas ({time.time() - t0:.0f} s)")
                     except Exception as e:  # un álbum que falla no detiene los demás
-                        self.stdout.write(f"{album.name}: error {type(e).__name__}: {e}"[:300])
+                        self.stdout.write(f"{name}: error {type(e).__name__}: {e}"[:300])
+                    self.stdout.flush()
             finally:
                 ctx.close()
