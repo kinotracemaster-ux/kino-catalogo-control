@@ -81,7 +81,7 @@ class PlaywrightExecutor:
 
         ai = command.album_image
         album = ai.album
-        if not album.authorized or album.paused:
+        if not album.authorized or album.paused or not album.share_url:
             return Result("FAILED", "ALBUM_NOT_AUTHORIZED", "El álbum no está en la lista autorizada o está pausado.")
         filename = (ai.photos_item_locator or ai.drive_image.filename).strip()
         if not ai.mapping_verified or not filename:

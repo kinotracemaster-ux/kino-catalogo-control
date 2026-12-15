@@ -16,12 +16,13 @@ from core.models import AlbumImage, AuditEvent, Command, PhotoBlock, Product, Vi
 from core.services.decisions import apply_desired, product_state
 
 _SPLIT = re.compile(r"[\s,;]+")
+_EXT = re.compile(r"\.(jpe?g|png|webp|heic|gif)$", re.I)
 
 
 def parse_codes(text):
     seen, out = set(), []
     for raw in _SPLIT.split(text or ""):
-        code = normalize_sku(raw)
+        code = normalize_sku(_EXT.sub("", raw.strip()))  # «H3941G-B.JPG» = «H3941G-B»
         if code and code not in seen:
             seen.add(code)
             out.append(code)

@@ -160,7 +160,10 @@ class ProductImage(models.Model):
 
 class Album(models.Model):
     name = models.CharField(max_length=120)
-    share_url = models.URLField(max_length=500, unique=True, help_text="Enlace compartido ORIGINAL. Inmutable.")
+    share_url = models.URLField(
+        max_length=500, unique=True, null=True, blank=True,
+        help_text="Enlace compartido ORIGINAL. Inmutable. Sin enlace el robot no toca el álbum.",
+    )
     owner_account = models.CharField(max_length=200, help_text="Cuenta de Google propietaria (correo de ventas)")
     authorized = models.BooleanField(default=False, help_text="Incluido en la lista autorizada para el ejecutor")
     paused = models.BooleanField(default=False)

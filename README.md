@@ -94,8 +94,10 @@ y comprueba en ese panel en qué álbumes está antes y después de actuar. Solo
 «Eliminar del álbum» (la foto queda en la biblioteca) y «Añadir a un álbum». Nunca la papelera.
 
 1. Registra los álbumes en Administración (nombre exacto, enlace compartido, *autorizado*).
-2. Exporta la pestaña «Mapa general» del Sheet como CSV y cárgala:
-   `python manage.py import_album_map mapa.csv`
+2. Exporta la pestaña «Mapa general» del Sheet como CSV y cárgala en el panel
+   (**Álbumes → Cargar mapa**) o con `python manage.py import_album_map mapa.csv`.
+   Los álbumes que falten se crean sin enlace: se puede agotar ya, pero el robot no los toca
+   hasta poner su enlace y marcarlos *autorizado*.
 3. En la computadora del robot: `pip install playwright==1.49.1 && playwright install chromium`,
    luego `python manage.py photos_login` (inicia sesión con ventas una vez).
 4. Prueba en el álbum de prueba:
@@ -134,7 +136,7 @@ misma base de datos, así que lo que se marca agotado en el panel o en la app lo
 5. Crear el administrador: en el servicio → **⋮ → Shell** (o `railway run`) →
    `python manage.py createsuperuser`.
 6. En **Administración → Álbumes** registra cada álbum (nombre exacto, enlace compartido, *autorizado*)
-   y carga el mapa: `python manage.py import_album_map mapa.csv`.
+   y carga el mapa en **Álbumes → Cargar mapa** (CSV del «Mapa general»).
 
 ### 2. Computadora del robot (Windows, PowerShell)
 ```powershell

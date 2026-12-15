@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from core.executor import worker
-from core.models import Album, Command, InventorySnapshot, ManualBlock, Product, normalize_sku
+from core.models import Album, AuditEvent, Command, InventorySnapshot, ManualBlock, Product, normalize_sku
 from core.permissions import has_role, role_required
 from core.services import decisions, importer
 
@@ -176,6 +176,23 @@ def command_retry(request, pk):
 
 @login_required
 def album_list(request):
+    if request.method == "POST":  # cargar el mapa álbum → SKU → archivo (CSV del «Mapa general»)
+        if not has_role(request.user, "Supervisor"):
+            raise PermissionDenied
+        from core.management.commands.import_album_map import load_csv_text, summary
+
+        f = request.FILES.get("mapa")
+        if not f:
+            messages.error(request, "Elige el archivo CSV del mapa.")
+        else:
+            try:
+                stats = load_csv_text(f.read().decode("utf-8-sig"))
+            except UnicodeDecodeError:
+                messages.error(request, "El archivo no es un CSV en UTF-8. Descárgalo de Google Sheets como CSV.")
+            else:
+                AuditEvent.log(request.user, "MAPA_CARGADO", f.name, after={"filas": stats["filas"], "nuevas": stats["nuevas"]})
+                messages.success(request, "Mapa cargado. " + summary(stats))
+        return redirect("album_list")
     albums = Album.objects.annotate(
         n_images=Count("album_images"),
         n_visible=Count("album_images", filter=Q(album_images__observed_state="VISIBLE")),
@@ -222,4 +239,10 @@ def agotados(request):
         .select_related("album_image__album", "album_image__drive_image", "created_by")
         .order_by("-created_at")
     )
-    return render(request, "core/agotados.html", _ctx(request, albums=albums, blocks=blocks[:500], total=blocks.count()))
+    from core.models import AlbumImage
+
+    return render(
+        request,
+        "core/agotados.html",
+        _ctx(request, albums=albums, blocks=blocks[:500], total=blocks.count(), has_map=AlbumImage.objects.exists()),
+    )
