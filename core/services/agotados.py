@@ -50,6 +50,20 @@ def _stem(filename):
     return PurePosixPath(filename).stem.upper()
 
 
+def _clean(code):
+    """Código sin extensión como se escribe en el inventario: «M:8496-6» = «M8496-6».
+
+    Quita los «:» y «_» (no son parte de un SKU) y los espacios internos.
+    """
+    return re.sub(r"[\s:_]+", "", str(code)).upper()
+
+
+def _core(text):
+    """Para comparar nombres de archivo: sin «:», «_» ni la «M» inicial (hay fotos «M8225-1», «M_8225-1» y «8225-1»)."""
+    t = _clean(text)
+    return t[1:] if re.match(r"^M\d", t) else t
+
+
 @dataclass
 class Resolution:
     found: dict = field(default_factory=dict)  # código -> [AlbumImage]
@@ -62,15 +76,16 @@ def resolve(codes, album=None):
     if album:
         base = base.filter(album=album)
     for code in codes:
-        key = normalize_sku(_EXT.sub("", code)) if _ANY_EXT.search(code) else code  # «H3941G-B.JPG» = «H3941G-B»
+        key = normalize_sku(_EXT.sub("", code)) if _ANY_EXT.search(code) else _clean(code)  # «H3941G-B.JPG» = «H3941G-B»; «M:8496» = «M8496»
         product = Product.objects.filter(sku=key).first()
         if product:
             items = list(base.filter(drive_image__products__product=product).distinct())
         else:
             # sin extensión solo se buscan fotos con SKU: «3» no debe agotar 3.jpg y 3.jpeg sin SKU
+            core = _core(key)
             items = [
-                ai for ai in base.filter(drive_image__filename__istartswith=key, drive_image__products__isnull=False).distinct()
-                if _stem(ai.drive_image.filename) == key
+                ai for ai in base.filter(drive_image__filename__icontains=core, drive_image__products__isnull=False).distinct()
+                if _core(_stem(ai.drive_image.filename)) == core
             ]
         if not items and _ANY_EXT.search(code):
             # foto sin SKU: solo el archivo exacto («3.jpg» no toca «3.jpeg»)

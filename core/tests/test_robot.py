@@ -167,6 +167,21 @@ class AgotadosTests(TestCase):
         self.assertEqual(len(res.found["C9102L"]), 3)
         self.assertEqual(res.not_found, ["NADA"])
 
+    def test_prefijo_con_dos_puntos_y_guion_bajo(self):
+        load_rows(
+            [
+                {"Álbum": "A", "SKU": "M8225", "Archivo": "M_8225-1.jpg"},
+                {"Álbum": "A", "SKU": "M8225", "Archivo": "8225-2.jpg"},
+                {"Álbum": "A", "SKU": "M8225", "Archivo": "M8225-3.png"},
+            ]
+        )
+        res = agotados.resolve(["M:8225-1", "M:8225-2", "M:8225-3", "M:8225-9", "M:8225"])
+        self.assertEqual([ai.drive_image.filename for ai in res.found["M:8225-1"]], ["M_8225-1.jpg"])
+        self.assertEqual([ai.drive_image.filename for ai in res.found["M:8225-2"]], ["8225-2.jpg"])
+        self.assertEqual([ai.drive_image.filename for ai in res.found["M:8225-3"]], ["M8225-3.png"])
+        self.assertEqual(len(res.found["M:8225"]), 3)
+        self.assertEqual(res.not_found, ["M:8225-9"])
+
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)
