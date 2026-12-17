@@ -26,7 +26,7 @@
 </div>
 <div class="card">
   <h3>Álbumes</h3>
-  {% for a in albums %}<p><a href="{{ a.share_url }}" target="_blank" rel="noopener">{{ a.name }}</a> {% if a.paused %}<span class="tag PENDING">pausado</span>{% endif %}{% if not a.authorized %}<span class="tag">no autorizado</span>{% endif %}</p>
+  {% for a in albums %}<p>{% include "core/_album_link.html" with album=a %} {% if a.paused %}<span class="tag PENDING">pausado</span>{% endif %}{% if not a.authorized %}<span class="tag">no autorizado</span>{% endif %}</p>
   {% empty %}<p class="muted">Registra los álbumes en Administración.</p>{% endfor %}
 </div>
 {% endblock %}

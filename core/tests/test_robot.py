@@ -266,6 +266,43 @@ class AgotadosTests(TestCase):
         self.assertContains(r, "M:8225-9</td><td>esa foto no está en el mapa (el mapa tiene M8225: 1, 2)")
         self.assertContains(r, "ZZ9999-1</td><td>no está en ningún álbum mapeado")
 
+    def test_buscar_dice_donde_esta_y_si_esta_agotada(self):
+        b = Album.objects.get(name="B")
+        # sin verificar todavía: en el álbum, con el enlace del álbum en Google Fotos
+        r = self.client.get("/buscar/", {"q": "C9102L-1"})
+        self.assertContains(r, "https://photos.app.goo.gl/A")
+        self.assertContains(r, "https://photos.app.goo.gl/B")
+        self.assertContains(r, "En el álbum")
+        self.assertContains(r, "https://photos.google.com/search/%22C9102L-1.png%22")  # búsqueda exacta, con comillas
+        # una agotada (en cola → ya fuera) y una quitada a mano
+        self.client.post("/agotados/", {"codes": "C9102L-1", "album": b.pk, "action": "agotar"})
+        r = self.client.get("/buscar/", {"q": "C9102L-1"})
+        self.assertContains(r, "Agotada · por salir del álbum")
+        self.assertContains(r, "En el álbum")  # la copia del álbum A sigue
+        AlbumImage.objects.filter(album=b, drive_image__filename="C9102L-1.png").update(observed_state=Visibility.HIDDEN)
+        AlbumImage.objects.filter(album=b, drive_image__filename="C9102L-2.png").update(observed_state=Visibility.HIDDEN)
+        Command.objects.update(status="CONFIRMED")
+        r = self.client.get("/buscar/", {"q": "C9102L-1, C9102L-2, NADA-1"})
+        self.assertContains(r, "Agotada · ya está fuera del álbum")
+        self.assertContains(r, "Ya no está en el álbum (se quitó a mano)")
+        self.assertContains(r, "NADA-1</b></td><td>no está en ningún álbum mapeado")
+        # por nombre de archivo y por referencia parecida
+        self.assertContains(self.client.get("/buscar/", {"q": "c9102l-3.png"}), "C9102L-3.png")
+        self.assertContains(self.client.get("/buscar/", {"q": "C910"}), "Referencias parecidas")
+        self.assertContains(self.client.get("/buscar/"), "Escribe un código")
+
+    def test_enlace_privado_del_album_avisa_que_necesita_la_cuenta_de_ventas(self):
+        load_rows([{"Álbum": "ACCESORIOS", "SKU": "AC1", "Archivo": "AC1-1.jpg"}])
+        Album.objects.filter(name="ACCESORIOS").update(share_url="https://photos.google.com/album/AF1QipPRIVADO")
+        self.assertTrue(Album.objects.get(name="ACCESORIOS").enlace_privado)
+        self.assertFalse(Album.objects.get(name="A").enlace_privado)
+        for url in ("/buscar/?q=AC1", "/albumes/", "/"):
+            r = self.client.get(url)
+            self.assertContains(r, "https://photos.google.com/album/AF1QipPRIVADO")
+            self.assertContains(r, "solo con la cuenta de ventas")
+        # los álbumes con enlace para compartir no llevan el aviso
+        self.assertNotContains(self.client.get("/buscar/?q=C9102L-1"), "solo con la cuenta de ventas")
+
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)

@@ -74,7 +74,7 @@
   <tr>
     <td><b>{{ b.code }}</b>{% if b.reason %}<br><span class="muted">{{ b.reason }}</span>{% endif %}</td>
     <td>{{ ai.drive_image.filename }}</td>
-    <td>{% if ai.album.share_url %}<a href="{{ ai.album.share_url }}" target="_blank" rel="noopener">{{ ai.album }}</a>{% else %}{{ ai.album }}{% endif %}</td>
+    <td>{% include "core/_album_link.html" with album=ai.album %}</td>
     <td>{% if ai.observed_state == "HIDDEN" %}<span class="tag HIDDEN">Fuera del álbum</span>{% else %}<span class="tag PENDING">Pendiente</span>{% endif %}</td>
     <td>{{ b.created_at|date:"d/m/Y H:i" }}</td>
     <td>{{ b.created_by|default:"app" }}</td>
