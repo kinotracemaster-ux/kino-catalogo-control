@@ -1,5 +1,6 @@
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 
 from django.conf import settings
 from django.contrib import messages
@@ -229,10 +230,11 @@ def agotados(request):
             if kept:
                 messages.warning(request, f"{len(kept)} foto(s) siguen fuera porque el SKU está bloqueado o sin stock.")
         else:
+            previo = svc.previo_lista(res)  # antes de agotar: qué estaba ya agotado o quitado a mano
             cmds = svc.agotar(res, request.user, request.POST.get("reason", "")[:300])
             messages.success(request, f"Agotados {len(res.found)} código(s), {n_photos} foto(s). Órdenes nuevas para quitar del álbum: {len(cmds)}.")
             # el resultado se ve en el panel «Resultado de tu última lista», en vivo
-            request.session["agotados_lista"] = {"codes": codes, "album": album.pk if album else None, "ts": int(time.time())}
+            request.session["agotados_lista"] = {"codes": codes, "album": album.pk if album else None, "ts": time.time(), "previo": previo}
             if res.not_found:
                 from core.services import aprender
 
@@ -269,7 +271,8 @@ def _lista_agotados(request):
     if not saved:
         return None
     album = Album.objects.filter(pk=saved.get("album")).first() if saved.get("album") else None
-    lista = svc.estado_lista(saved["codes"], album)
+    desde = datetime.fromtimestamp(saved.get("ts", 0), tz=dt_timezone.utc)
+    lista = svc.estado_lista(saved["codes"], album, saved.get("previo"), desde)
     if lista["pendientes_de_aprender"] and time.time() - saved.get("ts", 0) < 600:
         lista["activo"] = True  # el robot puede aprenderlos en los próximos minutos
     return lista

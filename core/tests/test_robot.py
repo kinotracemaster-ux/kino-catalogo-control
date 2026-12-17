@@ -205,9 +205,30 @@ class AgotadosTests(TestCase):
         # una lista repetida no encola de nuevo y las muestra como ya salidas; la nueva queda por salir
         r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2, C9102L-3", "album": b, "action": "agotar"}, follow=True)
         self.assertContains(r, "Órdenes nuevas para quitar del álbum: 1")
-        self.assertContains(r, "Ya salieron del álbum")
+        self.assertContains(r, "Ya agotados antes")  # estaban agotados y fuera del álbum
         self.assertContains(r, "Por salir")
         self.assertEqual(Command.objects.filter(action="REMOVE").count(), 3)
+
+    def test_ya_agotado_antes_quitada_a_mano_y_pedido_antes(self):
+        from django.utils import timezone
+
+        b = Album.objects.get(name="B").pk
+        hoy = timezone.localtime().strftime("%d/%m/%Y")
+        # una foto la quitaron a mano (el robot lo vio al leer el álbum); otra ya se agotó antes
+        AlbumImage.objects.filter(album_id=b, drive_image__filename="C9102L-2.png").update(observed_state=Visibility.HIDDEN, observed_at=timezone.now())
+        self.client.post("/agotados/", {"codes": "C9102L-1", "album": b, "action": "agotar"})
+        AlbumImage.objects.filter(album_id=b, drive_image__filename="C9102L-1.png").update(observed_state=Visibility.HIDDEN)
+        Command.objects.update(status="CONFIRMED")
+        r = self.client.post("/agotados/", {"codes": "C9102L-1\nC9102L-2\nC9102L-3\nNADA-1", "album": b, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Ya agotados antes")
+        self.assertContains(r, f"Agotado el {hoy}")
+        self.assertContains(r, "Ya no están en el álbum")
+        self.assertContains(r, f"Se quitó a mano (visto el {hoy})")
+        self.assertContains(r, "Por salir")  # la nueva
+        self.assertNotContains(r, "Ya lo habías pedido")  # NADA-1 se pide por primera vez
+        # el mismo código sin encontrar, pedido otra vez: avisa que ya se había pedido
+        r = self.client.post("/agotados/", {"codes": "NADA-1", "album": b, "action": "agotar"}, follow=True)
+        self.assertContains(r, f"Ya lo habías pedido el {hoy}")
 
     def test_codigo_parcial_y_sin_lista(self):
         self.assertContains(self.client.get("/agotados/"), "Agotar o restaurar")
