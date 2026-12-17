@@ -1,3 +1,4 @@
+import time
 from datetime import timedelta
 
 from django.conf import settings
@@ -228,24 +229,17 @@ def agotados(request):
             if kept:
                 messages.warning(request, f"{len(kept)} foto(s) siguen fuera porque el SKU está bloqueado o sin stock.")
         else:
-            prev = svc.estado_previo(res)  # antes de agotar: qué se había hecho ya
             cmds = svc.agotar(res, request.user, request.POST.get("reason", "")[:300])
             messages.success(request, f"Agotados {len(res.found)} código(s), {n_photos} foto(s). Órdenes nuevas para quitar del álbum: {len(cmds)}.")
-            for level, text in svc.resumen_previo(prev):
-                messages.add_message(request, getattr(messages, level.upper()), text)
-        if res.not_found:
-            for text in svc.resumen_no_encontrados(res.not_found, album):  # agrupados, con el motivo
-                messages.warning(request, text)
-            if action != "restaurar":
+            # el resultado se ve en el panel «Resultado de tu última lista», en vivo
+            request.session["agotados_lista"] = {"codes": codes, "album": album.pk if album else None, "ts": int(time.time())}
+            if res.not_found:
                 from core.services import aprender
 
                 aprender.register_not_found(res.not_found, album, request.user, request.POST.get("reason", ""))
-                messages.info(
-                    request,
-                    f"{len(res.not_found)} código(s) quedan «pendientes de aprender»: el robot los busca al leer los álbumes "
-                    "y los quita en cuanto los encuentre (míralos en «Por mapear»). Un código que ya se había agotado no "
-                    "sale como no encontrado: aparece arriba como «Ya estaban quitados».",
-                )
+        if res.not_found and action == "restaurar":
+            for text in svc.resumen_no_encontrados(res.not_found, album):
+                messages.warning(request, text)
         return redirect("agotados")
 
     blocks = (
@@ -262,9 +256,29 @@ def agotados(request):
         "core/agotados.html",
         _ctx(
             request, albums=albums, blocks=blocks[:500], total=blocks.count(), has_map=AlbumImage.objects.exists(),
-            last_run=last_run, last_run_lines=summary_lines(last_run), learn=_learn_summary(),
+            last_run=last_run, last_run_lines=summary_lines(last_run), learn=_learn_summary(), lista=_lista_agotados(request),
         ),
     )
+
+
+def _lista_agotados(request):
+    """Estado en vivo de la última lista que esta persona agotó (None si no hay)."""
+    from core.services import agotados as svc
+
+    saved = request.session.get("agotados_lista")
+    if not saved:
+        return None
+    album = Album.objects.filter(pk=saved.get("album")).first() if saved.get("album") else None
+    lista = svc.estado_lista(saved["codes"], album)
+    if lista["pendientes_de_aprender"] and time.time() - saved.get("ts", 0) < 600:
+        lista["activo"] = True  # el robot puede aprenderlos en los próximos minutos
+    return lista
+
+
+@login_required
+def agotados_estado(request):
+    """Solo el panel del resultado, para que la página lo refresque sola mientras el robot trabaja."""
+    return render(request, "core/_agotados_estado.html", {"lista": _lista_agotados(request)})
 
 
 def _learn_summary():

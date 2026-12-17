@@ -1,0 +1,26 @@
+{% if lista %}
+<div id="estado-lista" class="card" data-activo="{% if lista.activo %}1{% else %}0{% endif %}">
+  <h2 style="margin-top:0">Resultado de tu última lista <span class="muted" style="font-weight:400;font-size:14px">({{ lista.total }} código{{ lista.total|pluralize }})</span></h2>
+  <p class="muted" style="margin-top:0">{% if lista.activo %}⏳ Se actualiza solo cada 5 segundos mientras el robot trabaja.{% else %}✔ Sin cambios pendientes. Recarga la página para ver lo último.{% endif %}</p>
+  <div class="est-resumen">
+    {% for g in lista.grupos %}<a href="#est-{{ g.key }}" class="est-kpi est-{{ g.key }}"><b>{{ g.items|length }}</b><span>{{ g.titulo }}</span></a>{% endfor %}
+  </div>
+  {% for g in lista.grupos %}
+  <div class="est est-{{ g.key }}" id="est-{{ g.key }}">
+    <div class="est-t"><b>{{ g.titulo }}</b> <span class="est-n">{{ g.items|length }}</span></div>
+    <div class="est-h">{{ g.ayuda }}</div>
+    <div class="est-tabla">
+      <table>
+        {% if g.key == "no_encontrado" %}
+        <tr><th>Código</th><th>Por qué no se encuentra</th></tr>
+        {% for it in g.items %}<tr><td class="cod">{{ it.code }}</td><td>{{ it.motivo }}</td></tr>{% endfor %}
+        {% else %}
+        <tr><th>Código</th><th>Fotos</th><th>Detalle</th></tr>
+        {% for it in g.items %}<tr><td class="cod">{{ it.code }}</td><td>{{ it.fotos }}</td><td>{{ it.nota }}</td></tr>{% endfor %}
+        {% endif %}
+      </table>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
