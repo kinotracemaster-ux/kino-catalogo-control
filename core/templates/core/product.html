@@ -20,7 +20,7 @@
 </div>
 <div class="card"><h3>Foto por álbum</h3><div class="wrap"><table>
 <tr><th>Álbum</th><th>Foto</th><th>Deseado</th><th>Observado</th><th>Mapeo</th></tr>
-{% for ai in state.album_images %}<tr><td><a href="{{ ai.album.share_url }}" target="_blank" rel="noopener">{{ ai.album }}</a></td><td>{{ ai.drive_image.filename }}</td>
+{% for ai in state.album_images %}<tr><td>{% include "core/_album_link.html" with album=ai.album %}</td><td>{{ ai.drive_image.filename }}</td>
 <td><span class="tag {{ ai.desired_state }}">{{ ai.get_desired_state_display }}</span></td>
 <td><span class="tag {{ ai.observed_state }}">{{ ai.get_observed_state_display }}</span> <span class="muted">{{ ai.observed_at|date:"d/m H:i" }}</span></td>
 <td>{% if ai.mapping_verified %}verificado{% else %}<span class="muted">por revisar</span>{% endif %}</td></tr>

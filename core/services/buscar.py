@@ -49,7 +49,7 @@ def buscar(q, limit=30):
             clave, texto, fecha = _estado(ai, bloqueos.get(ai.pk), cs[ai.pk], ai.pk in volviendo)
             cuenta[clave] = cuenta.get(clave, 0) + 1
             filas.append({
-                "code": code, "archivo": ai.drive_image.filename, "album": ai.album.name, "enlace": ai.album.share_url,
+                "code": code, "archivo": ai.drive_image.filename, "album_obj": ai.album,
                 "clave": clave, "estado": texto, "fecha": fecha,
             })
     return {

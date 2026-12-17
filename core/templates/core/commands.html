@@ -8,7 +8,7 @@
 <tr><th>Fecha</th><th>SKU</th><th>Acción</th><th>Álbum / foto</th><th>Origen</th><th>Estado</th><th></th></tr>
 {% for c in page %}<tr>
 <td>{{ c.created_at|date:"d/m H:i" }}</td><td>{% if c.product %}<a href="{% url 'product_detail' c.product.sku %}">{{ c.product }}</a>{% else %}{{ c.album_image.drive_image.filename }} <span class="muted">(sin SKU)</span>{% endif %}</td><td>{{ c.get_action_display }}</td>
-<td><a href="{{ c.album_image.album.share_url }}" target="_blank" rel="noopener">{{ c.album_image.album }}</a><br><span class="muted">{{ c.album_image.drive_image.filename }}</span></td>
+<td>{% include "core/_album_link.html" with album=c.album_image.album %}<br><span class="muted">{{ c.album_image.drive_image.filename }}</span></td>
 <td>{{ c.get_source_display }}{% if c.requested_by %}<br><span class="muted">{{ c.requested_by }}</span>{% endif %}</td>
 <td><span class="tag {{ c.status }}">{{ c.get_status_display }}</span>{% if c.error_detail %}<br><span class="muted" style="font-size:12px">{{ c.error_detail }}</span>{% endif %}</td>
 <td>{% if can_operate and c.status in "PENDING NEEDS_HUMAN RETRYABLE_ERROR" %}

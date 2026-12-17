@@ -18,7 +18,7 @@
     {% for f in found.filas %}<tr>
       <td><b>{{ f.code }}</b></td>
       <td>{{ f.archivo }}</td>
-      <td>{% if f.enlace %}<a href="{{ f.enlace }}" target="_blank" rel="noopener">{{ f.album }} ↗</a>{% else %}{{ f.album }} <span class="muted">(sin enlace compartido)</span>{% endif %}</td>
+      <td>{% include "core/_album_link.html" with album=f.album_obj %}</td>
       <td><span class="tag {% if f.clave == 'en_album' %}VISIBLE{% elif f.clave == 'agotada' %}HIDDEN{% elif f.clave == 'saliendo' or f.clave == 'volviendo' %}PENDING{% endif %}">{{ f.estado }}</span></td>
       <td class="muted">{{ f.fecha|date:"d/m/Y" }}</td>
     </tr>{% endfor %}

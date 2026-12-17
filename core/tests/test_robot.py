@@ -290,6 +290,18 @@ class AgotadosTests(TestCase):
         self.assertContains(self.client.get("/buscar/", {"q": "C910"}), "Referencias parecidas")
         self.assertContains(self.client.get("/buscar/"), "Escribe un código")
 
+    def test_enlace_privado_del_album_avisa_que_necesita_la_cuenta_de_ventas(self):
+        load_rows([{"Álbum": "ACCESORIOS", "SKU": "AC1", "Archivo": "AC1-1.jpg"}])
+        Album.objects.filter(name="ACCESORIOS").update(share_url="https://photos.google.com/album/AF1QipPRIVADO")
+        self.assertTrue(Album.objects.get(name="ACCESORIOS").enlace_privado)
+        self.assertFalse(Album.objects.get(name="A").enlace_privado)
+        for url in ("/buscar/?q=AC1", "/albumes/", "/"):
+            r = self.client.get(url)
+            self.assertContains(r, "https://photos.google.com/album/AF1QipPRIVADO")
+            self.assertContains(r, "solo con la cuenta de ventas")
+        # los álbumes con enlace para compartir no llevan el aviso
+        self.assertNotContains(self.client.get("/buscar/?q=C9102L-1"), "solo con la cuenta de ventas")
+
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)

@@ -177,6 +177,12 @@ class Album(models.Model):
     def __str__(self):
         return self.name
 
+    @property
+    def enlace_privado(self):
+        """True si el enlace guardado es la dirección interna del álbum (/album/…) y no uno para compartir:
+        solo abre con la cuenta dueña (ventas); con otra cuenta Google muestra un error 404."""
+        return bool(self.share_url) and "/album/" in self.share_url
+
 
 class AlbumImage(models.Model):
     album = models.ForeignKey(Album, on_delete=models.CASCADE, related_name="album_images")
