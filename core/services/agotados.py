@@ -16,7 +16,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from core.models import AlbumImage, AuditEvent, Command, PhotoBlock, Product, Visibility, normalize_sku
+from core.models import AlbumImage, AuditEvent, Command, PendingCode, PhotoBlock, Product, Visibility, normalize_sku
 from core.services.decisions import apply_desired, product_state
 
 _SPLIT = re.compile(r"[\s,;]+")
@@ -186,6 +186,38 @@ def resumen_no_encontrados(not_found, album=None, limit=60):
     return [f"No encontrados · {titulos[g]} ({len(v)}): {cortar(v)}" for g, v in grupos.items() if v]
 
 
+def _fecha(dt):
+    return timezone.localtime(dt).strftime("%d/%m/%Y")
+
+
+def previo_lista(res):
+    """ANTES de agotar: de cada código, cuántas fotos ya estaban agotadas (bloqueo activo), cuántas ya estaban fuera
+    del álbum porque alguien las quitó a mano y cuántas son nuevas, con la fecha más antigua de cada caso.
+
+    {código: {"antes": n, "a_mano": n, "nuevo": n, "f_antes": "dd/mm/aaaa", "f_mano": "dd/mm/aaaa"}}
+    """
+    todas = [ai for items in res.found.values() for ai in items]
+    bloqueos = {b.album_image_id: b for b in PhotoBlock.objects.filter(active=True, album_image__in=todas)}
+    out = {}
+    for code, items in res.found.items():
+        c = {"antes": 0, "a_mano": 0, "nuevo": 0}
+        f_antes, f_mano = [], []
+        for ai in items:
+            if ai.pk in bloqueos:
+                c["antes"] += 1
+                f_antes.append(bloqueos[ai.pk].created_at)
+            elif ai.observed_state == Visibility.HIDDEN:
+                c["a_mano"] += 1
+                if ai.observed_at:
+                    f_mano.append(ai.observed_at)
+            else:
+                c["nuevo"] += 1
+        c["f_antes"] = _fecha(min(f_antes)) if f_antes else ""
+        c["f_mano"] = _fecha(min(f_mano)) if f_mano else ""
+        out[code] = c
+    return out
+
+
 _ORDEN = ("revisar", "proceso", "por_salir", "volvio", "salio")  # del menos al más avanzado
 
 
@@ -211,15 +243,17 @@ def _estado_fotos(items):
     return out
 
 
-def estado_lista(codes, album=None):
+def estado_lista(codes, album=None, previo=None, desde=None):
     """Estado EN VIVO de una lista de agotados, en grupos simples para el panel.
 
-    Devuelve {"grupos": [{"key", "titulo", "ayuda", "items": [{"code", "nota", "motivo"}]}], "total", "activo"}.
+    previo = lo que ya había antes de agotar (ver previo_lista); desde = cuándo se pidió la lista.
+    Devuelve {"grupos": [{"key", "titulo", "ayuda", "items": [{"code", "fotos", "nota", "motivo"}]}], "total", "activo", ...}.
     Se calcula de nuevo cada vez: lo que el robot aprende o quita se refleja solo.
     """
+    previo = previo or {}
     res = resolve(codes, album)
     estados = _estado_fotos([ai for items in res.found.values() for ai in items])
-    por_grupo = {k: [] for k in _ORDEN}
+    por_grupo = {k: [] for k in ("salio", "antes", "a_mano") + _ORDEN}
     for code in codes:
         items = res.found.get(code)
         if not items:
@@ -228,15 +262,37 @@ def estado_lista(codes, album=None):
         g = next(k for k in _ORDEN if k in sts)
         hechas = sts.count("salio")
         nota = f"{hechas} de {len(items)} ya salieron" if g != "salio" and hechas else ""
+        p = previo.get(code)
+        if p and g == "salio":
+            if p["nuevo"]:  # salió con esta lista; algunas pudieron estar ya fuera
+                extra = [f"{p[k]} {t}" for k, t in (("antes", "ya estaban agotadas"), ("a_mano", "ya no estaban en el álbum")) if p[k]]
+                nota = "; ".join(extra)
+            elif p["antes"]:
+                g = "antes"
+                nota = f"Agotado el {p['f_antes']}" + (f"; {p['a_mano']} quitada(s) a mano" if p["a_mano"] else "")
+            else:
+                g = "a_mano"
+                nota = "Se quitó a mano" + (f" (visto el {p['f_mano']})" if p["f_mano"] else "")
+        elif p and p["antes"]:
+            nota = "; ".join(x for x in (nota, f"ya se había pedido el {p['f_antes']}") if x)
         por_grupo[g].append({"code": code, "fotos": len(items), "nota": nota, "motivo": ""})
-    no_enc = sorted(
-        ({"code": c, "fotos": 0, "nota": "", "motivo": motivo_corto(c, album)} for c in res.not_found),
-        key=lambda it: (it["motivo"], it["code"]),  # mismo motivo, juntos
-    )
+    pedidos = {}
+    if res.not_found and desde:  # códigos que ya se habían pedido antes y siguen sin encontrarse
+        for pc in PendingCode.objects.filter(created_at__lt=desde).order_by("-created_at"):
+            pedidos[pc.code.upper()] = _fecha(pc.created_at)
+    no_enc = []
+    for c in res.not_found:
+        motivo = motivo_corto(c, album)
+        if c.upper() in pedidos:
+            motivo += f". Ya lo habías pedido el {pedidos[c.upper()]} y el robot sigue sin encontrarlo"
+        no_enc.append({"code": c, "fotos": 0, "nota": "", "motivo": motivo})
+    no_enc.sort(key=lambda it: (it["motivo"], it["code"]))  # mismo motivo, juntos
     grupos = [
-        ("salio", "Ya salieron del álbum", "Verificado: la foto ya no está en el álbum."),
+        ("salio", "Ya salieron del álbum", "Salieron con esta lista: ya no están en el álbum."),
         ("proceso", "En proceso de salida", "El robot las está quitando ahora."),
         ("por_salir", "Por salir", "En cola: el robot las quita en unos minutos."),
+        ("antes", "Ya agotados antes", "Ya estaban agotados y fuera del álbum: no se hizo nada."),
+        ("a_mano", "Ya no están en el álbum", "Alguien las quitó a mano en Google Fotos: el robot no tuvo que hacer nada."),
         ("revisar", "Necesitan revisión", "El robot no pudo quitarlas; una persona debe mirarlas en «Órdenes»."),
         ("volvio", "Ya no están agotadas", "Se restauraron: volvieron al álbum."),
     ]
@@ -244,11 +300,11 @@ def estado_lista(codes, album=None):
     if no_enc:
         out.append({
             "key": "no_encontrado", "titulo": "No se encuentran (no están en los álbumes mapeados)",
-            "ayuda": "No están en el mapa. Quedan pendientes: si el robot los encuentra al leer los álbumes, pasan solos a la lista de abajo «Por salir».",
+            "ayuda": "No están en el mapa. Quedan pendientes: si el robot los encuentra al leer los álbumes, pasan solos a «Por salir».",
             "items": no_enc,
         })
-    orden_vista = ["salio", "proceso", "por_salir", "no_encontrado", "revisar", "volvio"]
-    out.sort(key=lambda g: orden_vista.index(g["key"]))
+    vista = ["salio", "proceso", "por_salir", "antes", "a_mano", "no_encontrado", "revisar", "volvio"]
+    out.sort(key=lambda g: vista.index(g["key"]))
     activo = bool(por_grupo["proceso"] or por_grupo["por_salir"])
     return {"grupos": out, "total": len(codes), "activo": activo, "pendientes_de_aprender": bool(no_enc)}
 
