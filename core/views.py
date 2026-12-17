@@ -61,13 +61,14 @@ def dashboard(request):
 
 @login_required
 def product_search(request):
-    q = normalize_sku(request.GET.get("q", ""))
-    if q:
-        exact = Product.objects.filter(sku=q).first()
-        if exact:
-            return redirect("product_detail", sku=exact.sku)
-    results = Product.objects.filter(sku__icontains=q)[:30] if q else []
-    return render(request, "core/search.html", _ctx(request, q=q, results=results))
+    """Buscar un código (SKU, SKU-N° de foto o nombre de archivo): en qué álbum está, si sigue o está agotado, y el enlace."""
+    from core.services import buscar
+
+    q = request.GET.get("q", "").strip()
+    found = buscar.buscar(q) if q else None
+    # sin resultado exacto: referencias que se parecen (como antes)
+    parecidas = Product.objects.filter(sku__icontains=normalize_sku(q))[:30] if q and not (found and found["filas"]) else []
+    return render(request, "core/search.html", _ctx(request, q=q, found=found, results=parecidas))
 
 
 @login_required
