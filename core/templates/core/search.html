@@ -4,7 +4,7 @@
 <form class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
   <input name="q" value="{{ q }}" style="flex:1;min-width:220px" autofocus placeholder="C9102L · C9102L-3 · H3941G-B.JPG · 3.jpg (varios, separados por coma)">
   <button>Buscar</button>
-  <span class="muted" style="width:100%;font-size:13px">Te dice en qué álbum está la foto, con el enlace del álbum en Google Fotos, y si sigue en el álbum o está agotada.</span>
+  <span class="muted" style="width:100%;font-size:13px">Te dice en qué álbum está la foto, con el enlace del álbum en Google Fotos, y si sigue en el álbum o está agotada. El nombre de la foto abre Google Fotos con la búsqueda exacta (entre comillas); ábrelo con la cuenta de ventas.</span>
 </form>
 {% if found %}
   {% if found.resumen %}
@@ -14,10 +14,10 @@
   {% endif %}
   {% if found.filas %}
   <div class="card"><div class="wrap" style="max-height:520px;overflow:auto"><table>
-    <tr><th>Código</th><th>Foto</th><th>Álbum (enlace de Google Fotos)</th><th>Estado</th><th>Desde</th></tr>
+    <tr><th>Código</th><th>Foto (búsqueda exacta en Google Fotos)</th><th>Álbum (enlace de Google Fotos)</th><th>Estado</th><th>Desde</th></tr>
     {% for f in found.filas %}<tr>
       <td><b>{{ f.code }}</b></td>
-      <td>{{ f.archivo }}</td>
+      <td><a href="{{ f.foto_url }}" target="_blank" rel="noopener" title="Abre Google Fotos con el nombre exacto entre comillas (con la cuenta de ventas)">{{ f.archivo }} ↗</a></td>
       <td>{% include "core/_album_link.html" with album=f.album_obj %}</td>
       <td><span class="tag {% if f.clave == 'en_album' %}VISIBLE{% elif f.clave == 'agotada' %}HIDDEN{% elif f.clave == 'saliendo' or f.clave == 'volviendo' %}PENDING{% endif %}">{{ f.estado }}</span></td>
       <td class="muted">{{ f.fecha|date:"d/m/Y" }}</td>

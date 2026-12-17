@@ -3,12 +3,21 @@
 Entiende lo mismo que la pantalla «Agotados»: un SKU (C9102L), un SKU con foto (C9102L-3) o un nombre de archivo
 (H3941G-B.JPG, 3.jpg). No cambia nada: solo mira.
 """
+from urllib.parse import quote
+
 from core.models import Command, PhotoBlock, Visibility
 from core.services import agotados as ag
 
 # del estado más «normal» al que pide atención
 GRUPOS = {"en_album": "En el álbum", "agotada": "Agotadas (ya fuera del álbum)", "saliendo": "Agotadas, saliendo del álbum",
           "a_mano": "Ya no están en el álbum (quitadas a mano)", "volviendo": "Volviendo al álbum"}
+
+
+def busqueda_exacta(archivo):
+    """Enlace a la búsqueda de Google Fotos con el nombre entre comillas: así trae justo esa foto (sin comillas es difusa).
+
+    Busca en la biblioteca de la cuenta con la sesión iniciada: hay que abrirlo con la cuenta de ventas."""
+    return "https://photos.google.com/search/" + quote(f'"{archivo}"')
 
 
 def _estado(ai, block, cs, volviendo):
@@ -50,6 +59,7 @@ def buscar(q, limit=30):
             cuenta[clave] = cuenta.get(clave, 0) + 1
             filas.append({
                 "code": code, "archivo": ai.drive_image.filename, "album_obj": ai.album,
+                "foto_url": busqueda_exacta(ai.drive_image.filename),
                 "clave": clave, "estado": texto, "fecha": fecha,
             })
     return {

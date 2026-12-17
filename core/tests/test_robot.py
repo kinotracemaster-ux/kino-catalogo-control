@@ -273,6 +273,7 @@ class AgotadosTests(TestCase):
         self.assertContains(r, "https://photos.app.goo.gl/A")
         self.assertContains(r, "https://photos.app.goo.gl/B")
         self.assertContains(r, "En el álbum")
+        self.assertContains(r, "https://photos.google.com/search/%22C9102L-1.png%22")  # búsqueda exacta, con comillas
         # una agotada (en cola → ya fuera) y una quitada a mano
         self.client.post("/agotados/", {"codes": "C9102L-1", "album": b.pk, "action": "agotar"})
         r = self.client.get("/buscar/", {"q": "C9102L-1"})
