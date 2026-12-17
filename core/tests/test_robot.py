@@ -575,3 +575,38 @@ class AprenderTests(TestCase):
         self.assertContains(r, "pendientes de aprender")
         self.assertEqual(PendingCode.objects.get().code, "M8496-9")
         self.assertContains(self.client.get("/"), "esperando a ser aprendidos")
+
+
+class FotoRebeldeTests(TestCase):
+    """Una miniatura que no se deja marcar no frena el resto de la tanda."""
+
+    def test_sigue_foto_por_foto(self):
+        from core.executor.album_batch import BatchRobot
+        from core.executor.gphotos import RobotError
+
+        b = BatchRobot.__new__(BatchRobot)
+        removed = []
+
+        def select(url, ids):
+            if "p3" in ids:
+                raise RobotError("TILE_NOT_FOUND", "x", retryable=True)
+            b._sel = list(ids)
+
+        b._select = select
+        b._remove_selected = lambda: removed.extend(b._sel)
+        ids = [f"p{n}" for n in range(1, 13)]
+        self.assertEqual(b._remove_in_batches("A", ids), {"p3"})
+        self.assertEqual(sorted(removed), sorted(p for p in ids if p != "p3"))
+
+    def test_otro_error_detiene(self):
+        from core.executor.album_batch import BatchRobot
+        from core.executor.gphotos import RobotError
+
+        b = BatchRobot.__new__(BatchRobot)
+
+        def select(url, ids):
+            raise RobotError("LOGIN_REQUIRED", "x")
+
+        b._select = select
+        with self.assertRaises(RobotError):
+            b._remove_in_batches("A", ["p1", "p2"])

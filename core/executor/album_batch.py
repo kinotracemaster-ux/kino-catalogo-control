@@ -389,6 +389,32 @@ class BatchRobot:
         # (las nuevas); las ya leídas no se vuelven a abrir.
         return self.build_index(album_url, set(missing))
 
+    def _remove_in_batches(self, album_url, all_ids) -> set[str]:
+        """Marca y quita por tandas. Si una tanda falla al marcar, la repite foto por foto:
+        una miniatura que Google no deja marcar no frena a las demás. Devuelve las que no se pudieron."""
+        failed: set[str] = set()
+        for i in range(0, len(all_ids), BATCH_SIZE):  # tandas: Google se traba con muchas a la vez
+            chunk = all_ids[i:i + BATCH_SIZE]
+            try:
+                self._select(album_url, chunk)
+                self._remove_selected()
+                continue
+            except RobotError as e:
+                if e.code not in ("TILE_NOT_FOUND", "SELECTION_MISMATCH"):
+                    raise
+                if len(chunk) == 1:
+                    failed.update(chunk)
+                    continue
+            for pid in chunk:
+                try:
+                    self._select(album_url, [pid])
+                    self._remove_selected()
+                except RobotError as e:
+                    if e.code not in ("TILE_NOT_FOUND", "SELECTION_MISMATCH"):
+                        raise
+                    failed.add(pid)
+        return failed
+
     def remove_many(self, album_name, album_url, filenames, dry_run=True) -> dict:
         """Devuelve {archivo: "HIDDEN" | RobotError}. Un solo «Eliminar del álbum» por álbum."""
         out: dict = {}
@@ -431,15 +457,15 @@ class BatchRobot:
             labels[fn] = tiles[ids[0]][0] if len(ids) == 1 else [tiles[p][0] for p in ids]
         self.cache.save()
         all_ids = [p for ids in targets.values() for p in ids]
-        for i in range(0, len(all_ids), BATCH_SIZE):  # tandas: Google se traba con muchas a la vez
-            self._select(album_url, all_ids[i:i + BATCH_SIZE])
-            self._remove_selected()
+        failed = self._remove_in_batches(album_url, all_ids)
 
         after = self.scan_album(album_url)
-        expected = len(tiles) - len(all_ids)
+        expected = len(tiles) - len(all_ids) + len(failed)
         for fn, ids in targets.items():
             left = [p for p in ids if p in after]
-            if left:
+            if left and all(p in failed for p in left):
+                out[fn] = RobotError("TILE_NOT_FOUND", f"{fn}: no se pudo marcar en «{album_name}»; se reintentará.", retryable=True)
+            elif left:
                 out[fn] = RobotError("VERIFY_FAILED", f"{fn}: {len(left)} de {len(ids)} foto(s) siguen en «{album_name}» después de quitarlas.", retryable=True)
             else:
                 out[fn] = "HIDDEN"
