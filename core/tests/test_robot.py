@@ -474,3 +474,104 @@ class AgotarPorArchivoTests(TestCase):
         agotados.agotar(agotados.resolve(["3.jpg"]), None)
         self.client.force_login(User.objects.create_superuser("j2", "", "x" * 12))
         self.assertContains(self.client.get("/ordenes/"), "3.jpg")
+
+
+from core.models import DiscoveredAlbum, PendingCode, PhotoToMap  # noqa: E402
+from core.services import aprender  # noqa: E402
+
+
+class AprenderTests(TestCase):
+    """El robot aprende el mapa con lo que ve; nunca quita nada por sí mismo."""
+
+    def setUp(self):
+        self.album = Album.objects.create(name="CURREN HOMBRE", share_url="https://photos.app.goo.gl/C", owner_account="v", authorized=True)
+        load_rows([
+            {"Álbum": "CURREN HOMBRE", "SKU": "M8496", "Archivo": "M8496-1.jpg"},
+            {"Álbum": "CURREN HOMBRE", "SKU": "M8314", "Archivo": "M8314-1.jpg"},
+            {"Álbum": "CURREN HOMBRE", "SKU": "M8225", "Archivo": "M8225-3.jpg"},
+            {"Álbum": "CURREN HOMBRE", "SKU": "1203", "Archivo": "1203-25(1).jpg"},
+        ])
+
+    def test_sugerencias(self):
+        self.assertEqual(aprender.suggest("M8496-6.jpg")[:2], ("M8496", True))
+        self.assertEqual(aprender.suggest("M_8496-7.png")[:2], ("M8496", True))
+        self.assertEqual(aprender.suggest("8496-8.jpg")[:2], ("M8496", True))
+        self.assertEqual(aprender.suggest("PC8314-5.jpg")[:2], ("M8314", False))  # otras letras: no adivina
+        self.assertEqual(aprender.suggest("C9999L-2.jpg")[:2], ("C9999L", True))  # SKU nuevo con forma clara
+        for fn in ("IMG_1939.jpg", "Video de WhatsApp 2025.mp4", "22.mp4", "Sin título-1.jpg", "3.jpg", "M8496-6(1).jpg"):
+            self.assertFalse(aprender.suggest(fn)[1], fn)
+
+    def test_aprende_lo_claro_y_deja_lo_dudoso(self):
+        index = {"a": "M8496-1.jpg", "b": "M8496-6.jpg", "c": "PC8314-5.jpg", "d": "IMG_1.jpg", "e": "M8314-1.jpg",
+                 "f": "M8225-3.jpg", "g": "1203-25.jpg"}
+        stats = aprender.learn_from_index(self.album, index)
+        self.assertEqual((stats["aprendidas"], stats["por_revisar"], stats["quitadas_a_mano"]), (2, 2, 0))
+        ai = AlbumImage.objects.get(album=self.album, drive_image__filename="M8496-6.jpg")
+        self.assertTrue(ai.mapping_verified)
+        self.assertEqual(ai.observed_state, Visibility.VISIBLE)
+        self.assertEqual(list(ai.drive_image.products.values_list("product__sku", flat=True)), ["M8496"])
+        self.assertEqual(
+            sorted(PhotoToMap.objects.filter(status="PENDIENTE").values_list("filename", flat=True)), ["IMG_1.jpg", "PC8314-5.jpg"]
+        )
+        # «1203-25(1).jpg» del mapa es la copia de «1203-25.jpg»: no se marca como quitada
+        self.assertEqual(AlbumImage.objects.filter(observed_state=Visibility.HIDDEN).count(), 0)
+        # una segunda lectura no duplica nada
+        self.assertEqual(aprender.learn_from_index(self.album, index), {"aprendidas": 0, "por_revisar": 0, "quitadas_a_mano": 0})
+        self.assertFalse(Command.objects.exists())
+
+    def test_quitada_a_mano_sin_orden(self):
+        stats = aprender.learn_from_index(self.album, {"a": "M8496-1.jpg", "g": "1203-25.jpg", "f": "M8225-3.jpg"})
+        self.assertEqual(stats["quitadas_a_mano"], 1)  # M8314-1.jpg ya no está
+        ai = AlbumImage.objects.get(drive_image__filename="M8314-1.jpg")
+        self.assertEqual(ai.observed_state, Visibility.HIDDEN)
+        self.assertFalse(Command.objects.exists() or PhotoBlock.objects.exists())
+
+    def test_lectura_incompleta_no_marca_quitadas(self):
+        stats = aprender.learn_from_index(self.album, {"a": "M8496-1.jpg"}, complete=False)
+        self.assertEqual(stats["quitadas_a_mano"], 0)
+        stats = aprender.learn_from_index(self.album, {"a": "M8496-1.jpg", "x": ""})  # foto sin nombre leído
+        self.assertEqual(stats["quitadas_a_mano"], 0)
+
+    def test_codigo_pendiente_se_agota_al_aprenderlo(self):
+        res = agotados.resolve(["M8496-6"], self.album)
+        self.assertEqual(res.not_found, ["M8496-6"])
+        aprender.register_not_found(res.not_found, self.album, None, "app")
+        aprender.register_not_found(["M8496-6"], self.album)  # repetido: no duplica
+        self.assertEqual(PendingCode.objects.count(), 1)
+        self.assertEqual(aprender.retry_pending(mark_not_found=True)["siguen"], 1)
+        self.assertEqual(PendingCode.objects.get().status, "NO_ENCONTRADO")
+        self.assertFalse(Command.objects.exists())
+        aprender.learn_from_index(self.album, {"a": "M8496-1.jpg", "b": "M8496-6.jpg", "e": "M8314-1.jpg", "f": "M8225-3.jpg", "g": "1203-25.jpg"})
+        self.assertEqual(aprender.retry_pending()["agotados"], 1)
+        pc = PendingCode.objects.get()
+        self.assertEqual((pc.status, pc.photos), ("APRENDIDO", 1))
+        cmd = Command.objects.get()
+        self.assertEqual((cmd.action, cmd.album_image.drive_image.filename), ("REMOVE", "M8496-6.jpg"))
+
+    def test_asignar_desde_el_panel_y_albumes_nuevos(self):
+        from django.contrib.auth.models import User
+
+        aprender.learn_from_index(self.album, {"c": "PC8314-5.jpg"}, complete=False)
+        self.client.force_login(User.objects.create_superuser("jefe3", "", "x" * 12))
+        ptm = PhotoToMap.objects.get()
+        r = self.client.post("/por-mapear/", {"action": "assign", "pk": ptm.pk, "sku": "m8314"}, follow=True)
+        self.assertContains(r, "PC8314-5.jpg quedó en el mapa como M8314")
+        self.assertTrue(AlbumImage.objects.filter(drive_image__filename="PC8314-5.jpg", drive_image__products__product__sku="M8314").exists())
+
+        self.assertEqual(aprender.register_discovered([("CHAXIGO", "https://photos.google.com/share/X?key=1", 318),
+                                                       ("CURREN HOMBRE", "https://photos.app.goo.gl/C", 335)]), 1)
+        da = DiscoveredAlbum.objects.get()
+        self.assertContains(self.client.get("/por-mapear/"), "CHAXIGO")
+        self.assertFalse(Album.objects.filter(name="CHAXIGO").exists())  # el robot no lo agrega solo
+        self.client.post("/por-mapear/", {"action": "add_album", "pk": da.pk})
+        a = Album.objects.get(name="CHAXIGO")
+        self.assertEqual((a.share_url, a.authorized), ("https://photos.google.com/share/X?key=1", True))
+
+    def test_agotados_no_encontrado_queda_pendiente(self):
+        from django.contrib.auth.models import User
+
+        self.client.force_login(User.objects.create_superuser("jefe4", "", "x" * 12))
+        r = self.client.post("/agotados/", {"codes": "M8496-9", "action": "agotar"}, follow=True)
+        self.assertContains(r, "pendientes de aprender")
+        self.assertEqual(PendingCode.objects.get().code, "M8496-9")
+        self.assertContains(self.client.get("/"), "esperando a ser aprendidos")

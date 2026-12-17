@@ -308,3 +308,87 @@ class AuditEvent(models.Model):
         return cls.objects.create(
             actor=name, event_type=event_type, target=str(target), before_json=before, after_json=after
         )
+
+
+class PhotoToMap(models.Model):
+    """Foto que el robot vio en un álbum y que no está en el mapa («Por mapear»).
+
+    Lo claro (SKU-N con SKU conocido) se agrega solo al mapa; lo dudoso espera aquí a que una
+    persona le asigne el SKU o la descarte. Nunca cambia nada en Google Fotos.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDIENTE", "Por revisar"
+        LEARNED = "APRENDIDA", "Aprendida sola"
+        ASSIGNED = "ASIGNADA", "SKU asignado"
+        DISCARDED = "DESCARTADA", "Descartada"
+
+    album = models.ForeignKey(Album, on_delete=models.CASCADE, related_name="photos_to_map")
+    filename = models.CharField(max_length=255)
+    suggested_sku = models.CharField(max_length=80, blank=True)
+    reason = models.CharField(max_length=200, blank=True, help_text="Por qué no se aprendió sola")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
+    album_image = models.ForeignKey(AlbumImage, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        unique_together = [("album", "filename")]
+        ordering = ["album__name", "filename"]
+        verbose_name = "foto por mapear"
+        verbose_name_plural = "fotos por mapear"
+
+    def __str__(self):
+        return f"{self.filename} @ {self.album}"
+
+
+class PendingCode(models.Model):
+    """Código agotado que no estaba en el mapa: se agota en cuanto el robot lo aprende."""
+
+    class Status(models.TextChoices):
+        WAITING = "ESPERANDO", "Esperando que el robot lo aprenda"
+        LEARNED = "APRENDIDO", "Aprendido y agotado"
+        NOT_FOUND = "NO_ENCONTRADO", "No encontrado en los álbumes"
+        CANCELED = "CANCELADO", "Cancelado"
+
+    code = models.CharField(max_length=120)
+    album = models.ForeignKey(Album, null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    reason = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=14, choices=Status.choices, default=Status.WAITING, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+    photos = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "código pendiente de aprender"
+        verbose_name_plural = "códigos pendientes de aprender"
+
+    def __str__(self):
+        return self.code
+
+
+class DiscoveredAlbum(models.Model):
+    """Álbum compartido de la cuenta que no está en el panel. El robot nunca lo autoriza solo."""
+
+    class Status(models.TextChoices):
+        NEW = "NUEVO", "Nuevo"
+        ADDED = "AGREGADO", "Agregado al panel"
+        IGNORED = "IGNORADO", "Ignorado"
+
+    name = models.CharField(max_length=200)
+    share_url = models.URLField(max_length=500)
+    items = models.PositiveIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW, db_index=True)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "álbum nuevo de la cuenta"
+        verbose_name_plural = "álbumes nuevos de la cuenta"
+
+    def __str__(self):
+        return self.name

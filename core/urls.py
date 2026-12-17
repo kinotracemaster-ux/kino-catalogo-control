@@ -15,5 +15,6 @@ urlpatterns = [
     path("ordenes/<int:pk>/reintentar/", views.command_retry, name="command_retry"),
     path("albumes/", views.album_list, name="album_list"),
     path("agotados/", views.agotados, name="agotados"),
+    path("por-mapear/", views.por_mapear, name="por_mapear"),
     path("api/agotados/", api.agotados, name="api_agotados"),
 ]

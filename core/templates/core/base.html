@@ -33,6 +33,7 @@ input,select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-r
   <a href="{% url 'product_search' %}">Buscar referencia</a>
   <a href="{% url 'command_list' %}">Órdenes</a>
   <a href="{% url 'album_list' %}">Álbumes</a>
+  <a href="{% url 'por_mapear' %}">Por mapear</a>
   {% if can_supervise %}<a href="{% url 'inventory_imports' %}">Inventario</a>{% endif %}
   {% if user.is_staff %}<a href="/admin/">Administración</a>{% endif %}
   <span class="sp"></span>
