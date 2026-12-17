@@ -182,23 +182,42 @@ class AgotadosTests(TestCase):
         self.assertEqual(len(res.found["M:8225"]), 3)
         self.assertEqual(res.not_found, ["M:8225-9"])
 
-    def test_lista_repetida_avisa_proceso_y_ya_quitada(self):
-        self.client.post("/agotados/", {"codes": "C9102L-1\nC9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"})
-        # segunda vez: siguen en proceso (orden abierta), no se encolan de nuevo
-        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
-        self.assertContains(r, "Órdenes nuevas para quitar del álbum: 0")
-        self.assertContains(r, "Ya estaban en proceso")
-        self.assertEqual(Command.objects.filter(action="REMOVE").count(), 2)
-        # el robot las quitó: ahora «ya quitados»
-        AlbumImage.objects.filter(album__name="B", drive_image__filename__in=["C9102L-1.png", "C9102L-2.png"]).update(observed_state=Visibility.HIDDEN)
+    def test_resultado_en_cuatro_grupos_y_en_vivo(self):
+        b = Album.objects.get(name="B").pk
+        r = self.client.post("/agotados/", {"codes": "C9102L-1\nC9102L-2\nNADA-1", "album": b, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Por salir")  # en cola
+        self.assertContains(r, "No se encuentran (no están en los álbumes mapeados)")
+        self.assertNotContains(r, "Ya salieron del álbum")
+        self.assertContains(r, 'data-activo="1"')  # la página se refresca sola
+        # el robot empieza con una: «En proceso de salida»
+        cmd1 = Command.objects.get(album_image__drive_image__filename="C9102L-1.png", album_image__album_id=b)
+        Command.objects.filter(pk=cmd1.pk).update(status="RUNNING")
+        r = self.client.get("/agotados/estado/")
+        self.assertContains(r, "En proceso de salida")
+        self.assertContains(r, "Por salir")
+        # el robot las quita: «Ya salieron del álbum» y se deja de refrescar
+        AlbumImage.objects.filter(album_id=b, drive_image__filename__in=["C9102L-1.png", "C9102L-2.png"]).update(observed_state=Visibility.HIDDEN)
         Command.objects.update(status="CONFIRMED")
-        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
-        self.assertContains(r, "Ya estaban quitados del álbum (2)")
-        self.assertEqual(Command.objects.filter(action="REMOVE").count(), 2)
-        # una lista con uno nuevo: solo ese se encola
-        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-3", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
+        r = self.client.get("/agotados/estado/")
+        self.assertContains(r, "Ya salieron del álbum")
+        self.assertNotContains(r, "est-proceso")
+        self.assertNotContains(r, "est-por_salir")
+        # una lista repetida no encola de nuevo y las muestra como ya salidas; la nueva queda por salir
+        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2, C9102L-3", "album": b, "action": "agotar"}, follow=True)
         self.assertContains(r, "Órdenes nuevas para quitar del álbum: 1")
-        self.assertContains(r, "Ya estaban quitados del álbum (1): C9102L-1")
+        self.assertContains(r, "Ya salieron del álbum")
+        self.assertContains(r, "Por salir")
+        self.assertEqual(Command.objects.filter(action="REMOVE").count(), 3)
+
+    def test_codigo_parcial_y_sin_lista(self):
+        self.assertContains(self.client.get("/agotados/"), "Agotar o restaurar")
+        self.assertNotContains(self.client.get("/agotados/"), "Resultado de tu última lista")
+        b = Album.objects.get(name="B").pk
+        self.client.post("/agotados/", {"codes": "C9102L", "album": b, "action": "agotar"})
+        AlbumImage.objects.filter(album_id=b, drive_image__filename="C9102L-1.png").update(observed_state=Visibility.HIDDEN)
+        r = self.client.get("/agotados/estado/")
+        self.assertContains(r, "1 de 3 ya salieron")  # parcial: sigue «Por salir»
+        self.assertContains(r, "Por salir")
 
     def test_no_encontrados_dicen_el_motivo(self):
         load_rows(
@@ -220,11 +239,11 @@ class AgotadosTests(TestCase):
         self.assertIn("no está en ningún álbum del mapa (puede estar en un álbum sin mapear o ser un SKU nuevo) (1): ZZ9999-1", todo)
         self.assertIn("está en otro álbum, no en «B» (1): SOLO-B-1 (está en A)", todo)
         self.assertIn("foto sin SKU con ese nombre de archivo exacto (1): 3.jpg", todo)
-        # en la pantalla: cada grupo con su motivo y la nota de pendientes
+        # en la pantalla: un solo grupo «No se encuentran», con el motivo de cada código en el detalle
         r = self.client.post("/agotados/", {"codes": "M:8225-9\nZZ9999-1", "album": a.pk, "action": "agotar"}, follow=True)
-        self.assertContains(r, "No encontrados · El producto sí está en el mapa, pero esa foto no (1)")
-        self.assertContains(r, "No encontrados · El producto no está en ningún álbum del mapa")
-        self.assertContains(r, "Ya estaban quitados")  # la nota explica dónde salen los ya agotados
+        self.assertContains(r, "No se encuentran (no están en los álbumes mapeados)")
+        self.assertContains(r, "M:8225-9</td><td>esa foto no está en el mapa (el mapa tiene M8225: 1, 2)")
+        self.assertContains(r, "ZZ9999-1</td><td>no está en ningún álbum mapeado")
 
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
@@ -598,7 +617,8 @@ class AprenderTests(TestCase):
 
         self.client.force_login(User.objects.create_superuser("jefe4", "", "x" * 12))
         r = self.client.post("/agotados/", {"codes": "M8496-9", "action": "agotar"}, follow=True)
-        self.assertContains(r, "pendientes de aprender")
+        self.assertContains(r, "No se encuentran (no están en los álbumes mapeados)")
+        self.assertContains(r, "Quedan pendientes")
         self.assertEqual(PendingCode.objects.get().code, "M8496-9")
         self.assertContains(self.client.get("/"), "esperando a ser aprendidos")
 

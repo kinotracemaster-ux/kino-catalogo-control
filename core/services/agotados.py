@@ -121,11 +121,12 @@ def _foto_n(stem, sku):
     return s[len(k):].lstrip("-") if s.startswith(k) and s != k else s
 
 
-def motivo_no_encontrado(code, album=None):
-    """(grupo, texto) de por qué un código no se encontró en el mapa.
+def _motivo(code, album=None):
+    """(grupo, dato) de por qué un código no se encontró en el mapa.
 
-    Grupos: foto_falta (el producto sí está, esa foto no), otro_album (el producto está en otro álbum),
-    sin_producto (el SKU no está en ningún álbum mapeado), archivo (no hay foto sin SKU con ese nombre).
+    Grupos: foto_falta (el producto sí está, esa foto no; dato «SKU: fotos que sí tiene»), otro_album (el producto
+    está en otro álbum; dato = los álbumes), sin_producto (el SKU no está en ningún álbum mapeado) y archivo
+    (no hay foto sin SKU con ese nombre exacto).
     """
     ext = bool(_ANY_EXT.search(code))
     key = normalize_sku(_EXT.sub("", code)) if ext else _clean(code)
@@ -138,12 +139,32 @@ def motivo_no_encontrado(code, album=None):
         imgs = list(AlbumImage.objects.filter(drive_image__products__product=product).select_related("album", "drive_image").distinct())
         in_album = [ai for ai in imgs if not album or ai.album_id == album.pk]
         if imgs and not in_album:
-            names = sorted({ai.album.name for ai in imgs})
-            return "otro_album", f"{code} (está en {', '.join(names[:3])})"
+            return "otro_album", ", ".join(sorted({ai.album.name for ai in imgs})[:3])
         if in_album:
             nums = sorted({_foto_n(_stem(ai.drive_image.filename), product.sku) for ai in in_album}, key=lambda n: (len(n), n))
-            return "foto_falta", f"{code} (el mapa tiene {product.sku}: {', '.join(nums[:12])})"
-    return ("archivo" if ext else "sin_producto"), code
+            return "foto_falta", f"{product.sku}: {', '.join(nums[:12])}"
+    return ("archivo" if ext else "sin_producto"), ""
+
+
+def motivo_no_encontrado(code, album=None):
+    """(grupo, texto) para el aviso agrupado de «No encontrados» (ver _motivo)."""
+    g, dato = _motivo(code, album)
+    if g == "otro_album":
+        return g, f"{code} (está en {dato})"
+    if g == "foto_falta":
+        return g, f"{code} (el mapa tiene {dato})"
+    return g, code
+
+
+def motivo_corto(code, album=None):
+    """Una frase simple con el motivo, para el detalle del panel."""
+    g, dato = _motivo(code, album)
+    return {
+        "foto_falta": f"esa foto no está en el mapa (el mapa tiene {dato})",
+        "otro_album": f"el producto está en otro álbum: {dato}",
+        "sin_producto": "no está en ningún álbum mapeado (puede ser un SKU nuevo o un álbum sin mapear)",
+        "archivo": "no hay ninguna foto sin SKU con ese nombre de archivo exacto",
+    }[g]
 
 
 def resumen_no_encontrados(not_found, album=None, limit=60):
@@ -165,62 +186,71 @@ def resumen_no_encontrados(not_found, album=None, limit=60):
     return [f"No encontrados · {titulos[g]} ({len(v)}): {cortar(v)}" for g, v in grupos.items() if v]
 
 
-def estado_previo(res):
-    """Antes de agotar: qué pasó ya con cada foto. Evita encolar de nuevo una lista repetida.
+_ORDEN = ("revisar", "proceso", "por_salir", "volvio", "salio")  # del menos al más avanzado
 
-    Devuelve {código: {"nueva": n, "proceso": n, "revisar": n, "quitada": n}}:
-    - quitada: el robot ya la sacó del álbum (estado observado = oculta);
-    - proceso: hay una orden de retiro abierta (el robot la quitará en unos minutos);
-    - revisar: la orden necesita intervención (el robot no pudo quitarla);
-    - nueva: todavía no se había pedido.
-    """
+
+def _estado_fotos(items):
+    """{id de AlbumImage: estado}: salio, proceso, por_salir, revisar o volvio, según su última orden de retiro."""
+    last = {}
+    cmds = Command.objects.filter(action=Command.Action.REMOVE, album_image__in=items).order_by("-created_at")
+    for c in cmds.values("album_image_id", "status"):
+        last.setdefault(c["album_image_id"], c["status"])  # la más reciente de cada foto
     out = {}
-    for code, items in res.found.items():
-        c = {"nueva": 0, "proceso": 0, "revisar": 0, "quitada": 0}
-        for ai in items:
-            if ai.observed_state == Visibility.HIDDEN:
-                c["quitada"] += 1
-                continue
-            open_cmds = list(ai.commands.filter(action=Command.Action.REMOVE, status__in=Command.OPEN_STATUSES))
-            if any(x.status == Command.Status.NEEDS_HUMAN for x in open_cmds):
-                c["revisar"] += 1
-            elif open_cmds:
-                c["proceso"] += 1
-            else:
-                c["nueva"] += 1
-        out[code] = c
+    for ai in items:
+        st = last.get(ai.pk)
+        if ai.observed_state == Visibility.HIDDEN:
+            out[ai.pk] = "salio"
+        elif st in (Command.Status.NEEDS_HUMAN, Command.Status.FAILED):
+            out[ai.pk] = "revisar"
+        elif st == Command.Status.RUNNING:
+            out[ai.pk] = "proceso"
+        elif st or ai.desired_state == Visibility.HIDDEN:
+            out[ai.pk] = "por_salir"  # en cola (o reintento)
+        else:
+            out[ai.pk] = "volvio"  # se restauró: ya no está agotada
     return out
 
 
-def resumen_previo(prev, limit=60):
-    """Textos para el panel: códigos repetidos que ya se quitaron, siguen en proceso o necesitan revisión."""
-    grupos = {"quitada": [], "proceso": [], "revisar": [], "parcial": []}
-    for code, c in prev.items():
-        if not any(c[k] for k in ("quitada", "proceso", "revisar")):
-            continue  # todo nuevo
-        if c["nueva"]:
-            partes = [f"{c[k]} {t}" for k, t in (("quitada", "ya quitadas"), ("proceso", "en proceso"), ("revisar", "en revisión")) if c[k]]
-            grupos["parcial"].append(f"{code} ({', '.join(partes)}, {c['nueva']} nuevas)")
-        elif c["revisar"]:
-            grupos["revisar"].append(code)
-        elif c["proceso"]:
-            grupos["proceso"].append(code)
-        else:
-            grupos["quitada"].append(code)
+def estado_lista(codes, album=None):
+    """Estado EN VIVO de una lista de agotados, en grupos simples para el panel.
 
-    def cortar(lista):
-        return ", ".join(lista[:limit]) + (f" … y {len(lista) - limit} más" if len(lista) > limit else "")
-
-    textos = []
-    if grupos["quitada"]:
-        textos.append(("info", f"Ya estaban quitados del álbum ({len(grupos['quitada'])}): {cortar(grupos['quitada'])}"))
-    if grupos["proceso"]:
-        textos.append(("info", f"Ya estaban en proceso, el robot los está quitando ({len(grupos['proceso'])}): {cortar(grupos['proceso'])}"))
-    if grupos["revisar"]:
-        textos.append(("warning", f"Estaban en revisión, el robot no pudo quitarlos ({len(grupos['revisar'])}): {cortar(grupos['revisar'])}"))
-    if grupos["parcial"]:
-        textos.append(("info", f"Parte ya estaba hecha ({len(grupos['parcial'])}): {cortar(grupos['parcial'])}"))
-    return textos
+    Devuelve {"grupos": [{"key", "titulo", "ayuda", "items": [{"code", "nota", "motivo"}]}], "total", "activo"}.
+    Se calcula de nuevo cada vez: lo que el robot aprende o quita se refleja solo.
+    """
+    res = resolve(codes, album)
+    estados = _estado_fotos([ai for items in res.found.values() for ai in items])
+    por_grupo = {k: [] for k in _ORDEN}
+    for code in codes:
+        items = res.found.get(code)
+        if not items:
+            continue
+        sts = [estados[ai.pk] for ai in items]
+        g = next(k for k in _ORDEN if k in sts)
+        hechas = sts.count("salio")
+        nota = f"{hechas} de {len(items)} ya salieron" if g != "salio" and hechas else ""
+        por_grupo[g].append({"code": code, "fotos": len(items), "nota": nota, "motivo": ""})
+    no_enc = sorted(
+        ({"code": c, "fotos": 0, "nota": "", "motivo": motivo_corto(c, album)} for c in res.not_found),
+        key=lambda it: (it["motivo"], it["code"]),  # mismo motivo, juntos
+    )
+    grupos = [
+        ("salio", "Ya salieron del álbum", "Verificado: la foto ya no está en el álbum."),
+        ("proceso", "En proceso de salida", "El robot las está quitando ahora."),
+        ("por_salir", "Por salir", "En cola: el robot las quita en unos minutos."),
+        ("revisar", "Necesitan revisión", "El robot no pudo quitarlas; una persona debe mirarlas en «Órdenes»."),
+        ("volvio", "Ya no están agotadas", "Se restauraron: volvieron al álbum."),
+    ]
+    out = [{"key": k, "titulo": t, "ayuda": h, "items": por_grupo[k]} for k, t, h in grupos if por_grupo[k]]
+    if no_enc:
+        out.append({
+            "key": "no_encontrado", "titulo": "No se encuentran (no están en los álbumes mapeados)",
+            "ayuda": "No están en el mapa. Quedan pendientes: si el robot los encuentra al leer los álbumes, pasan solos a la lista de abajo «Por salir».",
+            "items": no_enc,
+        })
+    orden_vista = ["salio", "proceso", "por_salir", "no_encontrado", "revisar", "volvio"]
+    out.sort(key=lambda g: orden_vista.index(g["key"]))
+    activo = bool(por_grupo["proceso"] or por_grupo["por_salir"])
+    return {"grupos": out, "total": len(codes), "activo": activo, "pendientes_de_aprender": bool(no_enc)}
 
 
 def _product_of(ai):

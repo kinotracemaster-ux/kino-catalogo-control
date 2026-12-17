@@ -29,6 +29,36 @@
   </form>
 </div>
 {% endif %}
+<style>
+.est-resumen{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.est-kpi{display:block;border-radius:8px;padding:10px 12px;text-decoration:none;color:var(--ink);border:1px solid var(--line)}
+.est-kpi b{display:block;font-size:28px;line-height:1.1}.est-kpi span{font-size:13px}
+.est{border-radius:8px;padding:12px 14px;margin-bottom:14px;border:1px solid var(--line)}
+.est-t{font-size:17px}.est-n{display:inline-block;min-width:26px;text-align:center;padding:0 9px;border-radius:99px;background:#fff;font-weight:700}
+.est-h{font-size:14px;margin:4px 0 10px;color:var(--ink)}
+.est-tabla{max-height:320px;overflow:auto;background:#fff;border-radius:6px;border:1px solid var(--line)}
+.est-tabla th{position:sticky;top:0;background:#fafaf8;z-index:1}
+.est-tabla td,.est-tabla th{padding:8px 12px}.est-tabla td.cod{font-weight:600;white-space:nowrap}
+.est-tabla table{table-layout:fixed}.est-tabla th:first-child{width:28%}.est-tabla th:nth-child(2):not(:last-child){width:14%}
+.est-tabla tr:last-child td{border-bottom:0}
+.est-salio{background:#e3f3e8}.est-proceso{background:#e7eef8}.est-por_salir{background:#fdf1dc}
+.est-no_encontrado{background:#f0eee9}.est-revisar{background:#fbe5e6}.est-volvio{background:#f3f3f3}
+</style>
+{% include "core/_agotados_estado.html" %}
+<script>
+(function(){
+  var box=document.getElementById('estado-lista'); if(!box) return;
+  function tick(){
+    if(box.getAttribute('data-activo')!=='1') return;
+    fetch('{% url "agotados_estado" %}',{credentials:'same-origin'}).then(function(r){return r.ok?r.text():null;}).then(function(h){
+      if(!h) return;
+      var t=document.createElement('div'); t.innerHTML=h.trim(); var n=t.firstElementChild; if(!n) return;
+      box.replaceWith(n); box=n;
+    }).catch(function(){}).then(function(){setTimeout(tick,5000);});
+  }
+  setTimeout(tick,5000);
+})();
+</script>
 {% if last_run %}
 <div class="card">
   <h3 style="margin-top:0">Última pasada del robot · {{ last_run.created_at|date:"d/m/Y H:i" }}</h3>
