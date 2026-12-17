@@ -97,6 +97,74 @@ def resolve(codes, album=None):
     return res
 
 
+def _sku_candidates(key):
+    """M8496 ↔ 8496: en el mapa hay fotos «M8225-1», «M_8225-1» y «8225-1» del mismo SKU."""
+    out = [key]
+    if re.match(r"^\d", key):
+        out.append("M" + key)
+    elif re.match(r"^M\d", key):
+        out.append(key[1:])
+    return out
+
+
+def _find_product(key):
+    for k in _sku_candidates(key):
+        p = Product.objects.filter(sku=k).first()
+        if p:
+            return p
+    return None
+
+
+def _foto_n(stem, sku):
+    """«M8496-1» de SKU «M8496» → «1»."""
+    s, k = _core(stem), _core(sku)
+    return s[len(k):].lstrip("-") if s.startswith(k) and s != k else s
+
+
+def motivo_no_encontrado(code, album=None):
+    """(grupo, texto) de por qué un código no se encontró en el mapa.
+
+    Grupos: foto_falta (el producto sí está, esa foto no), otro_album (el producto está en otro álbum),
+    sin_producto (el SKU no está en ningún álbum mapeado), archivo (no hay foto sin SKU con ese nombre).
+    """
+    ext = bool(_ANY_EXT.search(code))
+    key = normalize_sku(_EXT.sub("", code)) if ext else _clean(code)
+    product = _find_product(key)
+    if not product:
+        m = re.match(r"^(.+)-([^-]+)$", key)
+        if m:
+            product = _find_product(m.group(1))
+    if product:
+        imgs = list(AlbumImage.objects.filter(drive_image__products__product=product).select_related("album", "drive_image").distinct())
+        in_album = [ai for ai in imgs if not album or ai.album_id == album.pk]
+        if imgs and not in_album:
+            names = sorted({ai.album.name for ai in imgs})
+            return "otro_album", f"{code} (está en {', '.join(names[:3])})"
+        if in_album:
+            nums = sorted({_foto_n(_stem(ai.drive_image.filename), product.sku) for ai in in_album}, key=lambda n: (len(n), n))
+            return "foto_falta", f"{code} (el mapa tiene {product.sku}: {', '.join(nums[:12])})"
+    return ("archivo" if ext else "sin_producto"), code
+
+
+def resumen_no_encontrados(not_found, album=None, limit=60):
+    """Textos para el panel: los códigos no encontrados agrupados por motivo."""
+    grupos = {"foto_falta": [], "otro_album": [], "sin_producto": [], "archivo": []}
+    for code in not_found:
+        g, text = motivo_no_encontrado(code, album)
+        grupos[g].append(text)
+
+    def cortar(lista):
+        return ", ".join(lista[:limit]) + (f" … y {len(lista) - limit} más" if len(lista) > limit else "")
+
+    titulos = {
+        "foto_falta": "El producto sí está en el mapa, pero esa foto no",
+        "otro_album": f"El producto está en otro álbum, no en «{album}»" if album else "El producto está en otro álbum",
+        "sin_producto": "El producto no está en ningún álbum del mapa (puede estar en un álbum sin mapear o ser un SKU nuevo)",
+        "archivo": "No hay ninguna foto sin SKU con ese nombre de archivo exacto",
+    }
+    return [f"No encontrados · {titulos[g]} ({len(v)}): {cortar(v)}" for g, v in grupos.items() if v]
+
+
 def estado_previo(res):
     """Antes de agotar: qué pasó ya con cada foto. Evita encolar de nuevo una lista repetida.
 

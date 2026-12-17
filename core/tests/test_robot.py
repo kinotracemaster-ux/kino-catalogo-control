@@ -200,6 +200,32 @@ class AgotadosTests(TestCase):
         self.assertContains(r, "Órdenes nuevas para quitar del álbum: 1")
         self.assertContains(r, "Ya estaban quitados del álbum (1): C9102L-1")
 
+    def test_no_encontrados_dicen_el_motivo(self):
+        load_rows(
+            [
+                {"Álbum": "A", "SKU": "M8225", "Archivo": "M8225-1.jpg"},
+                {"Álbum": "A", "SKU": "M8225", "Archivo": "M8225-2.jpg"},
+                {"Álbum": "A", "SKU": "SOLO-B", "Archivo": "SOLO-B-1.jpg"},
+            ]
+        )
+        a, b = Album.objects.get(name="A"), Album.objects.get(name="B")
+        codes = ["M:8225-9", "ZZ9999-1", "3.jpg"]
+        res = agotados.resolve(codes, a)
+        self.assertEqual(res.not_found, codes)
+        todo = "\n".join(agotados.resumen_no_encontrados(res.not_found, a))
+        # SOLO-B solo existe en A: pedido acotado al álbum B
+        res_b = agotados.resolve(["SOLO-B-1"], b)
+        todo += "\n" + "\n".join(agotados.resumen_no_encontrados(res_b.not_found, b))
+        self.assertIn("sí está en el mapa, pero esa foto no (1): M:8225-9 (el mapa tiene M8225: 1, 2)", todo)
+        self.assertIn("no está en ningún álbum del mapa (puede estar en un álbum sin mapear o ser un SKU nuevo) (1): ZZ9999-1", todo)
+        self.assertIn("está en otro álbum, no en «B» (1): SOLO-B-1 (está en A)", todo)
+        self.assertIn("foto sin SKU con ese nombre de archivo exacto (1): 3.jpg", todo)
+        # en la pantalla: cada grupo con su motivo y la nota de pendientes
+        r = self.client.post("/agotados/", {"codes": "M:8225-9\nZZ9999-1", "album": a.pk, "action": "agotar"}, follow=True)
+        self.assertContains(r, "No encontrados · El producto sí está en el mapa, pero esa foto no (1)")
+        self.assertContains(r, "No encontrados · El producto no está en ningún álbum del mapa")
+        self.assertContains(r, "Ya estaban quitados")  # la nota explica dónde salen los ya agotados
+
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)

@@ -234,18 +234,17 @@ def agotados(request):
             for level, text in svc.resumen_previo(prev):
                 messages.add_message(request, getattr(messages, level.upper()), text)
         if res.not_found:
-            where = f" en «{album}»" if album else ""
-            if action == "restaurar":
-                messages.warning(request, "No encontrados" + where + ": " + ", ".join(res.not_found))
-            else:
+            for text in svc.resumen_no_encontrados(res.not_found, album):  # agrupados, con el motivo
+                messages.warning(request, text)
+            if action != "restaurar":
                 from core.services import aprender
 
                 aprender.register_not_found(res.not_found, album, request.user, request.POST.get("reason", ""))
-                messages.warning(
+                messages.info(
                     request,
-                    f"No están en el mapa{where} ({len(res.not_found)}): " + ", ".join(res.not_found)
-                    + ". Quedan «pendientes de aprender»: el robot los busca al leer los álbumes y los quita "
-                    "en cuanto los encuentre. Míralos en «Por mapear».",
+                    f"{len(res.not_found)} código(s) quedan «pendientes de aprender»: el robot los busca al leer los álbumes "
+                    "y los quita en cuanto los encuentre (míralos en «Por mapear»). Un código que ya se había agotado no "
+                    "sale como no encontrado: aparece arriba como «Ya estaban quitados».",
                 )
         return redirect("agotados")
 
