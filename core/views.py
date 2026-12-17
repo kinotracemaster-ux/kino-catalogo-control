@@ -227,8 +227,11 @@ def agotados(request):
             if kept:
                 messages.warning(request, f"{len(kept)} foto(s) siguen fuera porque el SKU está bloqueado o sin stock.")
         else:
+            prev = svc.estado_previo(res)  # antes de agotar: qué se había hecho ya
             cmds = svc.agotar(res, request.user, request.POST.get("reason", "")[:300])
-            messages.success(request, f"Agotados {len(res.found)} código(s), {n_photos} foto(s). Órdenes para quitar del álbum: {len(cmds)}.")
+            messages.success(request, f"Agotados {len(res.found)} código(s), {n_photos} foto(s). Órdenes nuevas para quitar del álbum: {len(cmds)}.")
+            for level, text in svc.resumen_previo(prev):
+                messages.add_message(request, getattr(messages, level.upper()), text)
         if res.not_found:
             where = f" en «{album}»" if album else ""
             messages.warning(request, "No encontrados" + where + ": " + ", ".join(res.not_found))

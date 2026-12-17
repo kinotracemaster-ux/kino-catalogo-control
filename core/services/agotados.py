@@ -97,6 +97,64 @@ def resolve(codes, album=None):
     return res
 
 
+def estado_previo(res):
+    """Antes de agotar: qué pasó ya con cada foto. Evita encolar de nuevo una lista repetida.
+
+    Devuelve {código: {"nueva": n, "proceso": n, "revisar": n, "quitada": n}}:
+    - quitada: el robot ya la sacó del álbum (estado observado = oculta);
+    - proceso: hay una orden de retiro abierta (el robot la quitará en unos minutos);
+    - revisar: la orden necesita intervención (el robot no pudo quitarla);
+    - nueva: todavía no se había pedido.
+    """
+    out = {}
+    for code, items in res.found.items():
+        c = {"nueva": 0, "proceso": 0, "revisar": 0, "quitada": 0}
+        for ai in items:
+            if ai.observed_state == Visibility.HIDDEN:
+                c["quitada"] += 1
+                continue
+            open_cmds = list(ai.commands.filter(action=Command.Action.REMOVE, status__in=Command.OPEN_STATUSES))
+            if any(x.status == Command.Status.NEEDS_HUMAN for x in open_cmds):
+                c["revisar"] += 1
+            elif open_cmds:
+                c["proceso"] += 1
+            else:
+                c["nueva"] += 1
+        out[code] = c
+    return out
+
+
+def resumen_previo(prev, limit=60):
+    """Textos para el panel: códigos repetidos que ya se quitaron, siguen en proceso o necesitan revisión."""
+    grupos = {"quitada": [], "proceso": [], "revisar": [], "parcial": []}
+    for code, c in prev.items():
+        if not any(c[k] for k in ("quitada", "proceso", "revisar")):
+            continue  # todo nuevo
+        if c["nueva"]:
+            partes = [f"{c[k]} {t}" for k, t in (("quitada", "ya quitadas"), ("proceso", "en proceso"), ("revisar", "en revisión")) if c[k]]
+            grupos["parcial"].append(f"{code} ({', '.join(partes)}, {c['nueva']} nuevas)")
+        elif c["revisar"]:
+            grupos["revisar"].append(code)
+        elif c["proceso"]:
+            grupos["proceso"].append(code)
+        else:
+            grupos["quitada"].append(code)
+
+    def cortar(lista):
+        return ", ".join(lista[:limit]) + (f" … y {len(lista) - limit} más" if len(lista) > limit else "")
+
+    textos = []
+    if grupos["quitada"]:
+        textos.append(("info", f"Ya estaban quitados del álbum ({len(grupos['quitada'])}): {cortar(grupos['quitada'])}"))
+    if grupos["proceso"]:
+        textos.append(("info", f"Ya estaban en proceso, el robot los está quitando ({len(grupos['proceso'])}): {cortar(grupos['proceso'])}"))
+    if grupos["revisar"]:
+        textos.append(("warning", f"Estaban en revisión, el robot no pudo quitarlos ({len(grupos['revisar'])}): {cortar(grupos['revisar'])}"))
+    if grupos["parcial"]:
+        textos.append(("info", f"Parte ya estaba hecha ({len(grupos['parcial'])}): {cortar(grupos['parcial'])}"))
+    return textos
+
+
 def _product_of(ai):
     link = ai.drive_image.products.select_related("product").first()
     return link.product if link else None

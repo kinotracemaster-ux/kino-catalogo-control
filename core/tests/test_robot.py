@@ -182,6 +182,24 @@ class AgotadosTests(TestCase):
         self.assertEqual(len(res.found["M:8225"]), 3)
         self.assertEqual(res.not_found, ["M:8225-9"])
 
+    def test_lista_repetida_avisa_proceso_y_ya_quitada(self):
+        self.client.post("/agotados/", {"codes": "C9102L-1\nC9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"})
+        # segunda vez: siguen en proceso (orden abierta), no se encolan de nuevo
+        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Órdenes nuevas para quitar del álbum: 0")
+        self.assertContains(r, "Ya estaban en proceso")
+        self.assertEqual(Command.objects.filter(action="REMOVE").count(), 2)
+        # el robot las quitó: ahora «ya quitados»
+        AlbumImage.objects.filter(album__name="B", drive_image__filename__in=["C9102L-1.png", "C9102L-2.png"]).update(observed_state=Visibility.HIDDEN)
+        Command.objects.update(status="CONFIRMED")
+        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-2", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Ya estaban quitados del álbum (2)")
+        self.assertEqual(Command.objects.filter(action="REMOVE").count(), 2)
+        # una lista con uno nuevo: solo ese se encola
+        r = self.client.post("/agotados/", {"codes": "C9102L-1, C9102L-3", "album": Album.objects.get(name="B").pk, "action": "agotar"}, follow=True)
+        self.assertContains(r, "Órdenes nuevas para quitar del álbum: 1")
+        self.assertContains(r, "Ya estaban quitados del álbum (1): C9102L-1")
+
     def test_codigo_con_extension(self):
         self.assertEqual(agotados.parse_codes("H3941G-B.JPG, c9102l-2.png"), ["H3941G-B.JPG", "c9102l-2.png"])
         r = self.client.post("/agotados/", {"codes": "C9102L-2.JPG", "action": "agotar"}, follow=True)
