@@ -55,6 +55,11 @@ def agotados(request):
     res = svc.resolve(sold_out, album)
     out["retiros"] = len(svc.agotar(res, None, "Agotado desde la app"))
     out["no_encontrados"] += res.not_found
+    if res.not_found:  # el robot los quita en cuanto los aprenda al leer los álbumes
+        from core.services import aprender
+
+        aprender.register_not_found(res.not_found, album, None, "Agotado desde la app")
+        out["pendientes_de_aprender"] = list(res.not_found)
     res = svc.resolve(available, album)
     cmds, kept = svc.restaurar(res, None)
     out["restauraciones"] = len(cmds)

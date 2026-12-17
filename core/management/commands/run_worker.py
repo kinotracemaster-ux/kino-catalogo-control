@@ -21,6 +21,11 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true")
         parser.add_argument("--drive-every", type=int, default=15, help="Minutos entre revisiones de Drive (0 = no)")
         parser.add_argument("--sleep", type=int, default=30)
+        parser.add_argument(
+            "--learn-every", type=float, default=6,
+            help="Horas entre lecturas de los álbumes para aprender el mapa (0 = no). Si hay códigos "
+                 "pendientes de aprender, lee antes (cada hora).",
+        )
 
     def handle(self, *args, **opts):
         self._last_drive = 0.0
@@ -46,6 +51,7 @@ class Command(BaseCommand):
             except Exception as exc:  # Drive no configurado o caído: no detener la cola
                 self.stderr.write(f"Drive: {exc}")
         n = worker.run_once()
+        self._learn(opts)
         if n:
             from core.models import AuditEvent
 
@@ -53,3 +59,25 @@ class Command(BaseCommand):
             last = AuditEvent.objects.filter(event_type="ROBOT_RUN").order_by("-created_at").first()
             for line in worker.summary_lines(last):
                 self.stdout.write("  " + line)
+
+    def _learn(self, opts):
+        """Lectura de álbumes para aprender el mapa (solo lectura). Solo con el robot de navegador."""
+        from django.conf import settings
+
+        from core.executor import learn
+
+        if settings.KINO["PHOTOS_EXECUTOR"] != "playwright" or not learn.learn_due(opts.get("learn_every", 6)):
+            return
+        self.stdout.write(f"{time.strftime('%Y-%m-%d %H:%M')} Leyendo álbumes para aprender el mapa")
+        try:
+            total = learn.learn_pass(log=lambda m: self.stdout.write("  " + m))
+        except Exception as exc:  # sin sesión o sin red: se reintenta en la próxima vuelta que toque
+            from core.models import AuditEvent
+
+            AuditEvent.log("robot", "ROBOT_LEARN", "robot", after={"errores": [f"{type(exc).__name__}: {exc}"[:200]]})
+            self.stderr.write(f"Aprendizaje: {exc}")
+            return
+        self.stdout.write(
+            f"  aprendidas {total['aprendidas']} · por revisar {total['por_revisar']} · "
+            f"quitadas a mano {total['quitadas_a_mano']} · álbumes nuevos {total['albumes_nuevos']}"
+        )

@@ -1,0 +1,78 @@
+{% extends "core/base.html" %}
+{% block title %}Por mapear · Kino Catálogo{% endblock %}
+{% block content %}
+{% include "core/_aprendizaje.html" %}
+<div class="card">
+  <h2 style="margin-top:0">Por mapear</h2>
+  <p class="muted" style="margin-top:0">El robot lee los álbumes cada pocas horas (antes si hay códigos esperando).
+    Las fotos con nombre claro (SKU-número, con SKU conocido) las agrega solo al mapa; las dudosas quedan aquí.
+    Nada de esto quita ni añade fotos en Google Fotos.</p>
+</div>
+
+{% if discovered %}
+<div class="card">
+  <h3 style="margin-top:0">Álbumes nuevos de la cuenta ({{ discovered|length }})</h3>
+  <p class="muted" style="margin-top:0">Están compartidos en Google Fotos pero no en el panel. El robot no los toca hasta que los agregues.
+    Al agregarlo, el robot lo lee y aprende sus fotos (no cambia el enlace).</p>
+  <div class="wrap"><table>
+  <tr><th>Álbum</th><th>Fotos</th><th>Visto</th><th></th></tr>
+  {% for d in discovered %}
+  <tr><td><a href="{{ d.share_url }}" target="_blank" rel="noopener">{{ d.name }}</a></td><td>{{ d.items|default:"—" }}</td>
+    <td>{{ d.last_seen_at|date:"d/m H:i" }}</td>
+    <td>{% if can_supervise %}
+      <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="pk" value="{{ d.pk }}">
+        <button name="action" value="add_album" onclick="return confirm('¿Agregar y autorizar «{{ d.name }}»?')">Agregar y autorizar</button>
+        <button name="action" value="ignore_album" class="btn-light">Ignorar</button></form>
+    {% endif %}</td></tr>
+  {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
+{% if codes %}
+<div class="card">
+  <h3 style="margin-top:0">Códigos agotados que no estaban en el mapa</h3>
+  <p class="muted" style="margin-top:0">El robot los quita en cuanto los encuentra al leer los álbumes.</p>
+  <div class="wrap"><table>
+  <tr><th>Código</th><th>Álbum</th><th>Estado</th><th>Pedido</th><th>Revisado</th><th></th></tr>
+  {% for c in codes %}
+  <tr><td>{{ c.code }}</td><td>{{ c.album|default:"todos" }}</td>
+    <td><span class="tag {% if c.status == 'APRENDIDO' %}CONFIRMED{% elif c.status == 'NO_ENCONTRADO' %}FAILED{% else %}PENDING{% endif %}">{{ c.get_status_display }}</span>{% if c.photos %} · {{ c.photos }} foto(s){% endif %}</td>
+    <td>{{ c.created_at|date:"d/m H:i" }}</td><td>{{ c.checked_at|date:"d/m H:i"|default:"—" }}</td>
+    <td>{% if can_operate and c.status != 'APRENDIDO' %}<form method="post" class="inline">{% csrf_token %}<input type="hidden" name="pk" value="{{ c.pk }}"><button name="action" value="cancel_code" class="btn-light">No esperar</button></form>{% endif %}</td></tr>
+  {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0">Fotos por revisar ({{ pending_total }})</h3>
+  <form method="get" style="margin-bottom:10px">
+    <select name="album" onchange="this.form.submit()"><option value="">Todos los álbumes</option>
+      {% for a in albums %}<option value="{{ a.pk }}" {% if album_id == a.pk|stringformat:"s" %}selected{% endif %}>{{ a.name }}</option>{% endfor %}
+    </select>
+  </form>
+  {% if pending %}
+  <div class="wrap"><table>
+  <tr><th>Archivo</th><th>Álbum</th><th>Por qué</th><th>Asignar SKU</th></tr>
+  {% for p in pending %}
+  <tr><td>{{ p.filename }}</td><td>{{ p.album }}</td><td class="muted">{{ p.reason }}</td>
+    <td>{% if can_operate %}<form method="post" class="inline">{% csrf_token %}<input type="hidden" name="pk" value="{{ p.pk }}">
+      <input name="sku" value="{{ p.suggested_sku }}" placeholder="SKU" size="10">
+      <button name="action" value="assign">Asignar</button>
+      <button name="action" value="discard" class="btn-light">Descartar</button></form>{% endif %}</td></tr>
+  {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">Nada por revisar.</p>{% endif %}
+</div>
+
+{% if learned %}
+<div class="card">
+  <h3 style="margin-top:0">Aprendidas solas (últimas {{ learned|length }})</h3>
+  <div class="wrap"><table>
+  <tr><th>Archivo</th><th>Álbum</th><th>SKU</th><th>Vista</th></tr>
+  {% for p in learned %}<tr><td>{{ p.filename }}</td><td>{{ p.album }}</td><td>{{ p.suggested_sku }}</td><td>{{ p.first_seen_at|date:"d/m H:i" }}</td></tr>{% endfor %}
+  </table></div>
+</div>
+{% endif %}
+{% endblock %}

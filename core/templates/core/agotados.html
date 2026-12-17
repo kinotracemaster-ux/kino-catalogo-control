@@ -1,6 +1,7 @@
 {% extends "core/base.html" %}
 {% block title %}Agotados · Kino Catálogo{% endblock %}
 {% block content %}
+{% include "core/_aprendizaje.html" %}
 {% if not has_map %}
 <div class="card" style="border-color:#e0a800;background:#fff8e1">
   <b>Todavía no hay fotos cargadas</b>, por eso ningún código se encuentra.

@@ -83,3 +83,10 @@ class PhotoBlockAdmin(admin.ModelAdmin):
     list_filter = ("active", "album_image__album")
     search_fields = ("code", "album_image__drive_image__filename")
     raw_id_fields = ("album_image",)
+
+
+from core.models import DiscoveredAlbum, PendingCode, PhotoToMap  # noqa: E402
+
+admin.site.register(PhotoToMap)
+admin.site.register(PendingCode)
+admin.site.register(DiscoveredAlbum)

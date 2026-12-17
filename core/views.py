@@ -52,6 +52,7 @@ def dashboard(request):
             cmd_counts={label: cmd_counts.get(value, 0) for value, label in Command.Status.choices},
             pending_review=InventorySnapshot.objects.filter(status=InventorySnapshot.Status.REVIEW).count(),
             albums=Album.objects.all(),
+            learn=_learn_summary(),
         ),
     )
 
@@ -234,7 +235,18 @@ def agotados(request):
                 messages.add_message(request, getattr(messages, level.upper()), text)
         if res.not_found:
             where = f" en «{album}»" if album else ""
-            messages.warning(request, "No encontrados" + where + ": " + ", ".join(res.not_found))
+            if action == "restaurar":
+                messages.warning(request, "No encontrados" + where + ": " + ", ".join(res.not_found))
+            else:
+                from core.services import aprender
+
+                aprender.register_not_found(res.not_found, album, request.user, request.POST.get("reason", ""))
+                messages.warning(
+                    request,
+                    f"No están en el mapa{where} ({len(res.not_found)}): " + ", ".join(res.not_found)
+                    + ". Quedan «pendientes de aprender»: el robot los busca al leer los álbumes y los quita "
+                    "en cuanto los encuentre. Míralos en «Por mapear».",
+                )
         return redirect("agotados")
 
     blocks = (
@@ -251,6 +263,85 @@ def agotados(request):
         "core/agotados.html",
         _ctx(
             request, albums=albums, blocks=blocks[:500], total=blocks.count(), has_map=AlbumImage.objects.exists(),
-            last_run=last_run, last_run_lines=summary_lines(last_run),
+            last_run=last_run, last_run_lines=summary_lines(last_run), learn=_learn_summary(),
+        ),
+    )
+
+
+def _learn_summary():
+    from core.services import aprender
+
+    return aprender.summary()
+
+
+@login_required
+def por_mapear(request):
+    """Lo que el robot vio y no está en el mapa, códigos que esperan ser aprendidos y álbumes nuevos."""
+    from core.models import DiscoveredAlbum, PendingCode, PhotoToMap
+    from core.services import aprender
+
+    if request.method == "POST":
+        if not has_role(request.user, "Operador"):
+            raise PermissionDenied
+        action = request.POST.get("action")
+        if action == "assign":
+            ptm = get_object_or_404(PhotoToMap, pk=request.POST.get("pk"), status=PhotoToMap.Status.PENDING)
+            sku = normalize_sku(request.POST.get("sku", ""))
+            if not sku:
+                messages.error(request, "Escribe el SKU.")
+            else:
+                aprender.assign(ptm, sku, request.user)
+                messages.success(request, f"{ptm.filename} quedó en el mapa como {sku}.")
+        elif action == "discard":
+            ptm = get_object_or_404(PhotoToMap, pk=request.POST.get("pk"), status=PhotoToMap.Status.PENDING)
+            ptm.status, ptm.resolved_by = PhotoToMap.Status.DISCARDED, request.user
+            ptm.save()
+            AuditEvent.log(request.user, "MAPA_DESCARTADO", f"{ptm.filename} @ {ptm.album}")
+            messages.success(request, f"{ptm.filename} descartada (no se agrega al mapa).")
+        elif action == "cancel_code":
+            pc = get_object_or_404(PendingCode, pk=request.POST.get("pk"))
+            pc.status = PendingCode.Status.CANCELED
+            pc.save(update_fields=["status"])
+            messages.success(request, f"{pc.code}: ya no se espera.")
+        elif action in ("add_album", "ignore_album"):
+            if not has_role(request.user, "Supervisor"):
+                raise PermissionDenied
+            da = get_object_or_404(DiscoveredAlbum, pk=request.POST.get("pk"), status=DiscoveredAlbum.Status.NEW)
+            if action == "ignore_album":
+                da.status = DiscoveredAlbum.Status.IGNORED
+                da.save()
+                messages.success(request, f"«{da.name}» ignorado.")
+            elif Album.objects.filter(Q(name__iexact=da.name) | Q(share_url=da.share_url)).exists():
+                da.status = DiscoveredAlbum.Status.ADDED
+                da.save()
+                messages.info(request, f"«{da.name}» ya estaba en el panel.")
+            else:
+                album = Album.objects.create(name=da.name, share_url=da.share_url, owner_account="ventas", authorized=True)
+                da.status = DiscoveredAlbum.Status.ADDED
+                da.save()
+                AuditEvent.log(request.user, "ALBUM_REGISTERED", f"album{album.pk}", after={"share_url": da.share_url, "authorized": True})
+                messages.success(
+                    request,
+                    f"«{da.name}» agregado y autorizado. El robot lo leerá en su próxima lectura y aprenderá sus fotos.",
+                )
+        return redirect(request.get_full_path())
+
+    album_id = request.GET.get("album") or ""
+    pending = PhotoToMap.objects.filter(status=PhotoToMap.Status.PENDING).select_related("album")
+    if album_id:
+        pending = pending.filter(album_id=album_id)
+    return render(
+        request,
+        "core/por_mapear.html",
+        _ctx(
+            request,
+            pending=pending[:500], pending_total=pending.count(),
+            learned=PhotoToMap.objects.filter(status=PhotoToMap.Status.LEARNED).select_related("album").order_by("-first_seen_at")[:100],
+            codes=PendingCode.objects.filter(
+                status__in=[PendingCode.Status.WAITING, PendingCode.Status.NOT_FOUND, PendingCode.Status.LEARNED]
+            ).select_related("album")[:300],
+            discovered=DiscoveredAlbum.objects.filter(status=DiscoveredAlbum.Status.NEW),
+            albums=Album.objects.filter(photos_to_map__status=PhotoToMap.Status.PENDING).distinct().order_by("name"),
+            album_id=album_id, learn=_learn_summary(),
         ),
     )

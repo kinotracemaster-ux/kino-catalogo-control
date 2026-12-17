@@ -1,0 +1,10 @@
+{% if learn.aprendidas or learn.por_revisar or learn.pendientes or learn.no_encontrados or learn.albumes_nuevos or learn.quitadas_a_mano %}
+<div class="msg info">
+  {% if learn.last %}Última lectura de álbumes {{ learn.last.created_at|date:"d/m H:i" }}: el robot aprendió <b>{{ learn.aprendidas }}</b> foto(s) nueva(s){% if learn.quitadas_a_mano %} y vio <b>{{ learn.quitadas_a_mano }}</b> quitada(s) a mano{% endif %}.{% endif %}
+  {% if learn.por_revisar %}<b>{{ learn.por_revisar }}</b> foto(s) por revisar.{% endif %}
+  {% if learn.pendientes %}<b>{{ learn.pendientes }}</b> código(s) esperando a ser aprendidos.{% endif %}
+  {% if learn.no_encontrados %}<b>{{ learn.no_encontrados }}</b> código(s) no encontrados en los álbumes.{% endif %}
+  {% if learn.albumes_nuevos %}<b>{{ learn.albumes_nuevos }}</b> álbum(es) nuevo(s) en la cuenta.{% endif %}
+  <a href="{% url 'por_mapear' %}">Ver «Por mapear»</a>
+</div>
+{% endif %}
